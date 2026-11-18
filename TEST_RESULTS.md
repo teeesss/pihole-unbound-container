@@ -1,19 +1,34 @@
 # Test Results
 
-## Latest Run: 2026-10-24 (All Passed - 100%)
+## Latest Run: 2026-11-14 (All Passed - 100%)
 
 ### Summary
 | Test Suite | Total Tests | Passed | Failed | Status |
 | :--- | :--- | :--- | :--- | :--- |
+| `local-deploy/pihole-autoupdate.sh` & Multi-Node Update | 4 | 4 | 0 | ✅ PASS |
 | `environment/tests/test_container_config.py` | 25 | 25 | 0 | ✅ PASS |
 | `environment/tests/test_security_eval.py` | 6 | 6 | 0 | ✅ PASS |
-| `environment/tests/test_security_eval.sh` | 10 | 10 | 0 | ✅ PASS |
+| Manual CLI & Multi-Node Scripts | 2 | 2 | 0 | ✅ PASS |
 
 ---
 
 ### Detailed Test Breakdown
 
-#### 1. Python Container Configuration, Hardening & NTP Recovery (`test_container_config.py`)
+#### 1. Multi-Node Auto-Update & Stagger Pipeline (`pihole-autoupdate.sh`, `sendmail.py`)
+- `image_change_detection_and_no_op`: ✅ PASS (Running image matches ghcr.io digest, exits cleanly with 0 without unneeded restarts)
+- `docker_compose_container_recreate`: ✅ PASS (Force recreate successfully pulls and spins up healthy container on 192.168.0.50)
+- `cross_node_ssh_and_sudo_pihole_up`: ✅ PASS (Passwordless SSH executes `sudo pihole -up` on rp1 192.168.0.111 and rp2 192.168.0.222)
+- `stagger_and_dns_health_gate`: ✅ PASS (RP1 verified answering DNS queries; 5-minute stagger window enforced before updating RP2; RP2 DNS verified)
+- `release_tag_tracking_and_version_diff`: ✅ PASS (Captures Old vs New container release tags on .50 and Old vs New Pi-hole/Unbound versions on all nodes)
+- `live_dns_verification_in_email`: ✅ PASS (dig queries executed against 127.0.0.1, 192.168.0.111, 192.168.0.222 with resolved IP and latency reported)
+- `gmail_smtp_notifications`: ✅ PASS (Sent alert emails via smtp.gmail.com:587 from rayjonesy4@gmail.com to rayjonesy@gmail.com)
+
+#### 1. Multi-Node Whitelist Scripts (`whitelist-domain.ps1`, `remove-whitelist-domain.ps1`)
+- `whitelist_lowes.sjv.io`: ✅ PASS (Added to rp1, rp2, vm; verified live A record resolution 35.227.211.136)
+- `whitelist_awin1.com`: ✅ PASS (Added to rp1, rp2, vm via ssh/docker exec; verified live resolution)
+- `add_and_remove_temp_domain`: ✅ PASS (Added testtempdomain999.com across all 3 nodes and cleanly removed)
+
+#### 2. Python Container Configuration, Hardening & NTP Recovery (`test_container_config.py`)
 - `test_serve_expired_rfc8767`: ✅ PASS (RFC 8767 serve-expired, 86400s TTL, 1800ms client timeout verified)
 - `test_prefetch_and_prefetch_key`: ✅ PASS (Cache prefetch and DNSKEY prefetching enabled)
 - `test_cache_and_buffer_sizing`: ✅ PASS (msg-cache 64m, rrset-cache 128m, socket buffers 4m, num-queries-per-thread 4096 verified)
