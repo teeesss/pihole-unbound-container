@@ -9,6 +9,7 @@ knowledge.md
 
 # Local Deployment (STAYS LOCAL ONLY)
 local-deploy/
+*whitelist-domain.*
 
 # Secrets & Environment
 .env
@@ -31,3 +32,8 @@ __pycache__/
 *.log
 *.bak
 docker-compose.override.yml
+
+# Extra security rules
+*credentials*
+.creds
+*.creds
