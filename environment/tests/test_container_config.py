@@ -235,6 +235,7 @@ class TestNtpServersConfig(unittest.TestCase):
         self.assertIn("cron: '0 0 * * 0'", ntp_wf, "NTP verifier must run weekly on Sunday")
         self.assertIn("workflow_dispatch:", ntp_wf)
         self.assertIn("probe_ntp_udp", ntp_wf)
+        self.assertIn('grep -q "|${cand}$" "$CONF_FILE"', ntp_wf, "NTP verifier must not duplicate IPs already in CONF_FILE")
 
         with open(WORKFLOW_CHECKER_PATH, "r", encoding="utf-8") as f:
             checker_wf = f.read()
