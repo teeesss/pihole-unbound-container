@@ -8,18 +8,47 @@ on:
   workflow_dispatch: # Allow manual build
   workflow_call:     # Allow reusable workflow calls
 
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build-and-push:
+  unit-tests:
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Run Unit and Syntax Tests
+        run: |
+          python3 environment/tests/test_container_config.py
+          python3 environment/tests/test_security_eval.py
+          bash environment/tests/test_security_eval.sh
+          sh -n docker/custom-entrypoint.sh
+
+  build-arch:
+    needs: unit-tests
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -36,8 +65,127 @@ jobs:
           echo "UNBOUND_VERSION=$UNBOUND_VER" >> $GITHUB_OUTPUT
           echo "UNBOUND_VERSION_CLEAN=$UNBOUND_VER_CLEAN" >> $GITHUB_OUTPUT
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log into Registry ${{ env.REGISTRY }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+
+      - name: Build Local Test Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./docker
+          platforms: ${{ matrix.platform }}
+          load: true
+          build-args: |
+            PIHOLE_VERSION=${{ steps.get_version.outputs.PIHOLE_VERSION }}
+            UNBOUND_VERSION=${{ steps.get_version.outputs.UNBOUND_VERSION }}
+          tags: pihole-unbound:test
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+
+      - name: Run Integration Tests
+        run: |
+          docker run -d --name pihole-test -p 8088:80 -p 5335:5335/udp \
+            -e FTLCONF_dns_upstreams="127.0.0.1#5335" \
+            -e FTLCONF_dns_dnssec="true" \
+            pihole-unbound:test
+
+          echo "Waiting for Pi-hole and Unbound (${{ matrix.platform }}) to start..."
+          success=false
+          for i in $(seq 1 20); do
+            if docker exec pihole-test unbound-checkconf /etc/unbound/unbound.conf && \
+               docker exec pihole-test unbound -V | grep -qF "Version ${{ steps.get_version.outputs.UNBOUND_VERSION_CLEAN }}" && \
+               docker exec pihole-test dig @127.0.0.1 -p 5335 google.com +short | grep -qE '^[0-9]+\.' && \
+               docker exec pihole-test dig @127.0.0.1 google.com +short | grep -qE '^[0-9]+\.' && \
+               docker exec pihole-test dig @127.0.0.1 -p 5335 cloudflare.com +dnssec | grep -qE '\bad\b'; then
+              echo "Pi-hole and Unbound integration check passed on ${{ matrix.platform }}!"
+              success=true
+              break
+            fi
+            sleep 3
+          done
+
+          if [ "$success" = "false" ]; then
+            echo "Container logs on failure:"
+            docker logs pihole-test || true
+          fi
+
+          docker stop pihole-test || true
+          docker rm pihole-test || true
+
+          if [ "$success" = "false" ]; then
+            echo "Error: Pi-hole & Unbound compatibility check failed!"
+            exit 1
+          fi
+
+      - name: Push Arch Image by Digest
+        id: push
+        uses: docker/build-push-action@v5
+        with:
+          context: ./docker
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          build-args: |
+            PIHOLE_VERSION=${{ steps.get_version.outputs.PIHOLE_VERSION }}
+            UNBOUND_VERSION=${{ steps.get_version.outputs.UNBOUND_VERSION }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,push=true
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=build-${{ matrix.arch }}
+
+      - name: Export Digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload Digest Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-manifest:
+    needs: build-arch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Read Version
+        id: get_version
+        run: |
+          PI_VER=$(grep PIHOLE_VERSION VERSION | cut -d'=' -f2 || echo "latest")
+          UNBOUND_VER=$(grep UNBOUND_VERSION VERSION | cut -d'=' -f2 || echo "latest")
+          UNBOUND_VER_CLEAN=$(echo "$UNBOUND_VER" | sed 's/^release-//')
+          echo "PIHOLE_VERSION=$PI_VER" >> $GITHUB_OUTPUT
+          echo "UNBOUND_VERSION=$UNBOUND_VER" >> $GITHUB_OUTPUT
+          echo "UNBOUND_VERSION_CLEAN=$UNBOUND_VER_CLEAN" >> $GITHUB_OUTPUT
+
+      - name: Download Digest Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -60,53 +208,18 @@ jobs:
             type=raw,value=${{ steps.get_version.outputs.PIHOLE_VERSION }}-${{ steps.get_version.outputs.UNBOUND_VERSION_CLEAN }}
             type=raw,value=${{ steps.get_version.outputs.PIHOLE_VERSION }}
 
-      - name: Build Local Test Image
-        uses: docker/build-push-action@v5
-        with:
-          context: ./docker
-          load: true
-          build-args: |
-            PIHOLE_VERSION=${{ steps.get_version.outputs.PIHOLE_VERSION }}
-            UNBOUND_VERSION=${{ steps.get_version.outputs.UNBOUND_VERSION }}
-          tags: pihole-unbound:test
-          cache-from: type=gha
-
-      - name: Run Integration Tests
+      - name: Create and Push Multi-Arch Manifest
         run: |
-          docker run -d --name pihole-test -p 8088:80 -p 5335:5335/udp -e FTLCONF_dns_upstreams="127.0.0.1#5335" pihole-unbound:test
-          
-          echo "Waiting for Pi-hole and Unbound to start..."
-          success=false
-          for i in {1..15}; do
-            if docker exec pihole-test unbound-checkconf /etc/unbound/unbound.conf && \
-               docker exec pihole-test unbound -V && \
-               docker exec pihole-test dig @127.0.0.1 -p 5335 google.com +short >/dev/null 2>&1 && \
-               docker exec pihole-test dig @127.0.0.1 google.com +short >/dev/null 2>&1; then
-              echo "Pi-hole and Unbound integration check passed!"
-              success=true
-              break
-            fi
-            sleep 2
-          done
-          
-          docker stop pihole-test || true
-          docker rm pihole-test || true
-          
-          if [ "$success" = "false" ]; then
-            echo "Error: Pi-hole & Unbound compatibility check failed!"
-            exit 1
-          fi
+          set -euo pipefail
+          TAG_ARGS=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && TAG_ARGS+=(-t "$tag")
+          done <<< "${{ steps.meta.outputs.tags }}"
 
-      - name: Build and Push
-        uses: docker/build-push-action@v5
-        with:
-          context: ./docker
-          push: true
-          build-args: |
-            PIHOLE_VERSION=${{ steps.get_version.outputs.PIHOLE_VERSION }}
-            UNBOUND_VERSION=${{ steps.get_version.outputs.UNBOUND_VERSION }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          platforms: linux/amd64,linux/arm64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          SOURCES=()
+          for f in /tmp/digests/*; do
+            SOURCES+=("${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:$(basename "$f")")
+          done
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${SOURCES[@]}"
+          docker buildx imagetools inspect "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.get_version.outputs.PIHOLE_VERSION }}-${{ steps.get_version.outputs.UNBOUND_VERSION_CLEAN }}"

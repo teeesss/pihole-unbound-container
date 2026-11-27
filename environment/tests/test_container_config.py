@@ -6,6 +6,8 @@ Dockerfile hardening, custom-entrypoint lifecycle, and CI workflow specification
 
 import os
 import re
+import shutil
+import subprocess
 import unittest
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -13,6 +15,10 @@ DOCKERFILE_PATH = os.path.join(PROJECT_ROOT, "docker", "Dockerfile")
 UNBOUND_CONF_PATH = os.path.join(PROJECT_ROOT, "docker", "unbound-pihole.conf")
 ENTRYPOINT_PATH = os.path.join(PROJECT_ROOT, "docker", "custom-entrypoint.sh")
 WORKFLOW_PUBLISH_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "docker-publish.yml")
+WORKFLOW_CHECKER_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "update-checker.yml")
+WORKFLOW_NTP_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "ntp-verifier.yml")
+WORKFLOW_CI_TESTS_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "ci-tests.yml")
+UPDATE_LIB_PATH = os.path.join(PROJECT_ROOT, ".github", "scripts", "update_lib.sh")
 
 
 class TestUnboundConfiguration(unittest.TestCase):
@@ -91,9 +97,15 @@ class TestDockerfileHardening(unittest.TestCase):
         self.assertIn("-s /var/lib/unbound/root.hints", self.content, "Must assert root hints size > 0")
         self.assertNotIn("wget ... | tee", self.content)
 
-    def test_legacy_lighttpd_removed(self):
-        """Verify legacy lighttpd configuration is not copied into image."""
+    def test_legacy_artifacts_and_apk_cache_clean(self):
+        """Verify legacy lighttpd/s6 dirs and redundant apk update are removed."""
         self.assertNotIn("lighttpd-external.conf", self.content, "Legacy lighttpd config must be removed")
+        self.assertNotIn("/etc/services.d/unbound", self.content, "Unused s6 v2 service dir should be removed")
+        self.assertNotIn("apk update", self.content, "apk add --no-cache does not need separate apk update")
+
+    def test_source_download_has_timeout_and_retries(self):
+        """Verify Unbound tarball wget uses explicit timeout and retries."""
+        self.assertRegex(self.content, r"wget\b.*--timeout=\d+.*--tries=\d+.*unbound\.tar\.gz")
 
     def test_edns_cap_set_through_ftl(self):
         """Pi-hole v6 applies dnsmasq lines from FTLCONF, not from a hidden dnsmasq.d file."""
@@ -124,13 +136,29 @@ class TestCustomEntrypoint(unittest.TestCase):
     def test_fail_fast_on_startup_failure(self):
         """Verify entrypoint aborts container execution (exit 1) if Unbound fails."""
         self.assertRegex(self.content, r"exit 1")
-        # Ensure 'exit 1' is active and not commented out
         active_exits = [line for line in self.content.splitlines() if line.strip() == "exit 1"]
         self.assertGreaterEqual(len(active_exits), 1, "At least one active exit 1 must guard startup failure")
 
+    def test_zombie_safe_process_check(self):
+        """Verify Unbound startup check inspects /proc state rather than ps -p alone."""
+        self.assertIn("/proc/$UNBOUND_PID/stat", self.content)
+        self.assertNotIn("ps -p", self.content)
+
+    def test_shell_syntax_valid(self):
+        """Verify custom-entrypoint.sh passes shell syntax check when sh/bash is available."""
+        git_bash = r"C:\Program Files\Git\bin\bash.exe"
+        if os.name == "nt" and os.path.exists(git_bash):
+            bash = git_bash
+        else:
+            bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("No POSIX shell available on host")
+        res = subprocess.run([bash, "-n", "docker/custom-entrypoint.sh"], cwd=PROJECT_ROOT, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Syntax error in custom-entrypoint.sh: {res.stderr}")
+
 
 class TestPublishWorkflow(unittest.TestCase):
-    """Validate docker-publish.yml workflow triggers and cache optimization."""
+    """Validate docker-publish.yml workflow triggers, native ARM64 matrix, and cache optimization."""
 
     @classmethod
     def setUpClass(cls):
@@ -143,24 +171,34 @@ class TestPublishWorkflow(unittest.TestCase):
         self.assertIn("'v*'", self.content)
 
     def test_gha_cache_efficiency(self):
-        """Verify single-arch test step does not export cache-to, avoiding overwrite."""
-        # Find step "Build Local Test Image"
+        """Verify local test build does not export cache-to, while digest push exports scoped cache."""
         test_step = re.search(r"name:\s*Build Local Test Image.*?(?=\n\s*-\s*name:)", self.content, re.DOTALL)
         self.assertIsNotNone(test_step, "Build Local Test Image step must exist")
         self.assertNotIn("cache-to:", test_step.group(0), "Test build step should not export cache-to")
 
-        # Find final "Build and Push" step
-        push_step = re.search(r"name:\s*Build and Push.*", self.content, re.DOTALL)
-        self.assertIsNotNone(push_step, "Build and Push step must exist")
-        self.assertIn("cache-to: type=gha,mode=max", push_step.group(0), "Multi-arch push must export cache")
+        push_step = re.search(r"name:\s*Push Arch Image by Digest.*?(?=\n\s*-\s*name:)", self.content, re.DOTALL)
+        self.assertIsNotNone(push_step, "Push Arch Image by Digest step must exist")
+        self.assertRegex(push_step.group(0), r"cache-to:\s*type=gha,mode=max,scope=")
+
+    def test_native_arm64_matrix_and_manifest(self):
+        """Verify parallel native amd64 + ubuntu-24.04-arm matrix and imagetools manifest merge."""
+        self.assertIn("ubuntu-24.04-arm", self.content)
+        self.assertIn("linux/amd64", self.content)
+        self.assertIn("linux/arm64", self.content)
+        self.assertIn("provenance: false", self.content)
+        self.assertIn("docker buildx imagetools create", self.content)
+
+    def test_integration_tests_verify_version_and_dnssec(self):
+        """Verify integration test asserts Unbound version match, DNSSEC ad flag, and logs on failure."""
+        self.assertIn("UNBOUND_VERSION_CLEAN", self.content)
+        self.assertIn("+dnssec", self.content)
+        self.assertIn("docker logs pihole-test", self.content)
 
 
 class TestNtpServersConfig(unittest.TestCase):
     """Validate docker/ntp-servers.conf providers and Anycast IP formatting."""
 
     NTP_CONF_PATH = os.path.join(PROJECT_ROOT, "docker", "ntp-servers.conf")
-    NTP_WORKFLOW_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "ntp-verifier.yml")
-    UPDATE_CHECKER_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "update-checker.yml")
 
     @classmethod
     def setUpClass(cls):
@@ -192,12 +230,13 @@ class TestNtpServersConfig(unittest.TestCase):
 
     def test_ntp_workflow_separated_and_weekly(self):
         """Verify NTP verifier runs on dedicated weekly schedule and removed from hourly update checker."""
-        with open(self.NTP_WORKFLOW_PATH, "r", encoding="utf-8") as f:
+        with open(WORKFLOW_NTP_PATH, "r", encoding="utf-8") as f:
             ntp_wf = f.read()
         self.assertIn("cron: '0 0 * * 0'", ntp_wf, "NTP verifier must run weekly on Sunday")
         self.assertIn("workflow_dispatch:", ntp_wf)
+        self.assertIn("probe_ntp_udp", ntp_wf)
 
-        with open(self.UPDATE_CHECKER_PATH, "r", encoding="utf-8") as f:
+        with open(WORKFLOW_CHECKER_PATH, "r", encoding="utf-8") as f:
             checker_wf = f.read()
         self.assertNotIn("Verify and Refresh NTP Fallback IPs", checker_wf, "Update checker must not run hourly NTP updates")
 
@@ -217,14 +256,21 @@ class TestClockResuscitation(unittest.TestCase):
         self.assertIn("/etc/build_year", self.dockerfile)
 
     def test_entrypoint_uses_build_year(self):
-        """Verify custom-entrypoint.sh compares current year against /etc/build_year."""
+        """Verify custom-entrypoint.sh compares current and recovered year against /etc/build_year."""
         self.assertIn("/etc/build_year", self.entrypoint)
         self.assertIn("AUTO_TIME_SYNC", self.entrypoint)
+        self.assertIn('"$new_year" -ge "$build_year"', self.entrypoint)
 
     def test_entrypoint_checks_local_router_gateway(self):
-        """Verify entrypoint attempts local default gateway router before WAN."""
+        """Verify entrypoint safely extracts default via gateway router before WAN."""
         self.assertIn("ip route", self.entrypoint)
-        self.assertIn("awk '/default/", self.entrypoint)
+        self.assertIn("/^default via /", self.entrypoint)
+
+    def test_ntp_timeout_and_http_guards(self):
+        """Verify NTP probe is bounded by timeout and HTTP probe avoids HTTPS redirect loops and CRs."""
+        self.assertIn("timeout 5 busybox ntpd", self.entrypoint)
+        self.assertIn("--max-redirect=0", self.entrypoint)
+        self.assertIn("tr -d '\\r'", self.entrypoint)
 
     def test_ntp_pass_precedes_router_http(self):
         """Anycast NTP runs before an HTTP Date from the router can be accepted."""
@@ -232,6 +278,54 @@ class TestClockResuscitation(unittest.TestCase):
         http_pass = self.entrypoint.find("for ip in $custom_ips $anycast_ips $router_ip")
         self.assertGreater(ntp_pass, 0, "NTP pass must list router before anycast")
         self.assertGreater(http_pass, ntp_pass, "HTTP pass must come after NTP and list anycast before the router")
+
+
+class TestWorkflowSafetyAndCI(unittest.TestCase):
+    """Validate CI workflow concurrency, rebase safety, shared scripts, and YAML validity."""
+
+    def test_workflows_have_concurrency_and_autostash(self):
+        for path in (WORKFLOW_PUBLISH_PATH, WORKFLOW_CHECKER_PATH, WORKFLOW_NTP_PATH, WORKFLOW_CI_TESTS_PATH):
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("concurrency:", content, f"Missing concurrency group in {path}")
+
+        for git_writer in (WORKFLOW_CHECKER_PATH, WORKFLOW_NTP_PATH):
+            with open(git_writer, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("--autostash", content, f"Missing --autostash rebase safety in {git_writer}")
+
+    def test_update_checker_uses_shared_lib_and_no_timestamp_spam(self):
+        self.assertTrue(os.path.exists(UPDATE_LIB_PATH), "Shared update_lib.sh must exist")
+        with open(WORKFLOW_CHECKER_PATH, "r", encoding="utf-8") as f:
+            checker = f.read()
+        self.assertIn("source .github/scripts/update_lib.sh", checker)
+        self.assertNotIn("_Last checked:", checker, "Volatile timestamp should not spam hourly commits")
+
+    def test_ci_tests_workflow_runs_all_suites(self):
+        with open(WORKFLOW_CI_TESTS_PATH, "r", encoding="utf-8") as f:
+            ci = f.read()
+        self.assertIn("test_container_config.py", ci)
+        self.assertIn("test_security_eval.py", ci)
+        self.assertIn("test_security_eval.sh", ci)
+
+    def test_yaml_files_parse_cleanly(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML not installed")
+        yaml_files = [
+            WORKFLOW_PUBLISH_PATH,
+            WORKFLOW_CHECKER_PATH,
+            WORKFLOW_NTP_PATH,
+            WORKFLOW_CI_TESTS_PATH,
+        ]
+        compose = os.path.join(PROJECT_ROOT, "local-deploy", "docker-compose.yml")
+        if os.path.exists(compose):
+            yaml_files.append(compose)
+        for yf in yaml_files:
+            with open(yf, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            self.assertIsInstance(data, dict, f"Invalid YAML mapping in {yf}")
 
 
 class TestPublishedQuickStart(unittest.TestCase):

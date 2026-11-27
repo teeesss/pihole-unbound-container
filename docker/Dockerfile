@@ -4,7 +4,7 @@ FROM pihole/pihole:${PIHOLE_VERSION} AS builder
 ARG UNBOUND_VERSION=latest
 
 # Install build dependencies for Unbound
-RUN apk update && apk add --no-cache \
+RUN apk add --no-cache \
     build-base \
     openssl-dev \
     libevent-dev \
@@ -16,7 +16,7 @@ RUN apk update && apk add --no-cache \
 
 # Download and compile Unbound from source
 RUN mkdir -p /tmp/unbound-src && \
-    wget -qO /tmp/unbound.tar.gz https://github.com/NLnetLabs/unbound/archive/refs/tags/${UNBOUND_VERSION}.tar.gz && \
+    wget -q --timeout=30 --tries=3 -O /tmp/unbound.tar.gz https://github.com/NLnetLabs/unbound/archive/refs/tags/${UNBOUND_VERSION}.tar.gz && \
     tar -xzf /tmp/unbound.tar.gz -C /tmp/unbound-src --strip-components=1 && \
     cd /tmp/unbound-src && \
     ./configure \
@@ -28,15 +28,17 @@ RUN mkdir -p /tmp/unbound-src && \
         --with-chrootdir="" \
         --with-username=unbound \
         --with-ssl \
-        --with-libevent && \
+        --with-libevent \
+        --disable-dependency-tracking && \
     make -j$(nproc) && \
     make install && \
-    strip /usr/sbin/unbound* /usr/lib/libunbound*.so* 2>/dev/null || true
+    strip /usr/sbin/unbound* 2>/dev/null || true && \
+    strip --strip-unneeded /usr/lib/libunbound*.so* 2>/dev/null || true
 
 FROM pihole/pihole:${PIHOLE_VERSION}
 
 # Install runtime dependencies for Unbound and bind-tools for DNS testing / healthcheck
-RUN apk update && apk add --no-cache \
+RUN apk add --no-cache \
     wget \
     bind-tools \
     libevent \
@@ -71,9 +73,6 @@ RUN wget --timeout=15 --tries=3 -O /var/lib/unbound/root.hints https://www.inter
 COPY unbound-pihole.conf /etc/unbound/unbound.conf.d/pi-hole.conf
 COPY 99-edns.conf /etc/dnsmasq.d/99-edns.conf
 COPY ntp-servers.conf /etc/unbound/ntp-servers.conf
-
-# Setup directory for Unbound service
-RUN mkdir -p /etc/services.d/unbound
 
 # Pi-hole v6 does not read /etc/dnsmasq.d unless misc.etc_dnsmasq_d is on, and
 # the documented compose file bind-mounts over that directory. FTL applies this

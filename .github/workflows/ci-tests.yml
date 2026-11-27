@@ -1,0 +1,35 @@
+name: CI Unit Tests
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'docker/**'
+      - '.github/**'
+      - 'environment/tests/**'
+      - 'README.md'
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ci-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Run Python and Bash Test Suites
+        run: |
+          python3 environment/tests/test_container_config.py
+          python3 environment/tests/test_security_eval.py
+          bash environment/tests/test_security_eval.sh
+          sh -n docker/custom-entrypoint.sh

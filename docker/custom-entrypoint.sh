@@ -29,13 +29,13 @@ sync_clock_if_skewed() {
 
     local custom_ips="" router_ip="" anycast_ips=""
 
-    # 1. Custom user-supplied IPs take highest priority
+    # 1. Custom user-supplied IPs take highest priority (allow space or comma separation)
     if [ -n "${CUSTOM_NTP_IPS:-}" ]; then
-        custom_ips="$CUSTOM_NTP_IPS"
+        custom_ips=$(printf '%s' "$CUSTOM_NTP_IPS" | tr ',' ' ')
     fi
 
     # 2. Local default gateway. Used for NTP before anycast, and for HTTP only after anycast.
-    router_ip=$(ip route 2>/dev/null | awk '/default/ {print $3}' | head -n1 || true)
+    router_ip=$(ip route 2>/dev/null | awk '/^default via / {print $3; exit}' || true)
 
     # 3. Built-in Tier-1 Anycast IPs from config file
     if [ -f /etc/unbound/ntp-servers.conf ]; then
@@ -50,7 +50,7 @@ sync_clock_if_skewed() {
     clock_year_ok() {
         local new_year
         new_year=$(date -u +%Y 2>/dev/null || echo "1970")
-        if [ "$new_year" -ge 2025 ] && [ "$new_year" -le 2038 ]; then
+        if [ "$new_year" -ge "$build_year" ] && [ "$new_year" -le 2038 ] 2>/dev/null; then
             return 0
         fi
         return 1
@@ -58,7 +58,7 @@ sync_clock_if_skewed() {
 
     try_ntp() {
         echo -n "  [➔] Attempting NTP via $1... "
-        if busybox ntpd -q -n -p "$1" 2>/dev/null && clock_year_ok; then
+        if timeout 5 busybox ntpd -q -n -p "$1" 2>/dev/null && clock_year_ok; then
             echo "SUCCESS (NTP UDP:123)"
             return 0
         fi
@@ -69,8 +69,8 @@ sync_clock_if_skewed() {
     try_http_date() {
         local http_date
         echo -n "  [➔] Attempting HTTP Date via $1... "
-        http_date=$(wget -S --spider --timeout=3 "http://$1" 2>&1 | grep -i '^[[:space:]]*Date:' | head -n1 | sed -e 's/^[[:space:]]*[Dd]ate:[[:space:]]*//' || true)
-        if [ -n "$http_date" ] && date -u -s "$http_date" >/dev/null 2>&1 && clock_year_ok; then
+        http_date=$(wget -S --spider --timeout=3 --max-redirect=0 "http://$1" 2>&1 | grep -i '^[[:space:]]*Date:' | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*[Dd]ate:[[:space:]]*//' || true)
+        if [ -n "$http_date" ] && { date -u -s "$http_date" >/dev/null 2>&1 || date -u -D "%a, %d %b %Y %H:%M:%S" -s "${http_date% *}" >/dev/null 2>&1; } && clock_year_ok; then
             echo "SUCCESS (HTTP Date:80)"
             return 0
         fi
@@ -138,9 +138,10 @@ echo "  [i] Starting Unbound daemon"
 /usr/sbin/unbound -d -c /etc/unbound/unbound.conf &
 UNBOUND_PID=$!
 
-# Verify Unbound is running
+# Verify Unbound is alive and not a zombie
 sleep 1
-if ps -p "$UNBOUND_PID" > /dev/null 2>&1; then
+UNBOUND_STATE=$(awk '{print $3}' "/proc/$UNBOUND_PID/stat" 2>/dev/null || echo "Z")
+if kill -0 "$UNBOUND_PID" 2>/dev/null && [ "$UNBOUND_STATE" != "Z" ]; then
     echo "  [i] Unbound started successfully with PID $UNBOUND_PID"
 else
     echo "  [!] ERROR: Unbound failed to start. Review container output above for details." >&2

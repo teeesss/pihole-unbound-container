@@ -11,6 +11,13 @@ on:
         required: false
         default: false
 
+concurrency:
+  group: ntp-verifier
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 permissions:
   contents: write
 
@@ -28,6 +35,24 @@ jobs:
           set -euo pipefail
           CONF_FILE="docker/ntp-servers.conf"
           [ ! -f "$CONF_FILE" ] && exit 0
+
+          # Probe UDP/123 SNTP v3 liveness (non-fatal if runner blocks UDP/123)
+          probe_ntp_udp() {
+            python3 - "$1" <<'PY'
+          import socket, sys
+          ip = sys.argv[1]
+          sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          sock.settimeout(2.0)
+          try:
+              sock.sendto(b"\x1b" + 47 * b"\x00", (ip, 123))
+              data, _ = sock.recvfrom(48)
+              sys.exit(0 if len(data) >= 48 else 1)
+          except Exception:
+              sys.exit(1)
+          finally:
+              sock.close()
+          PY
+          }
 
           TEMP_FILE=$(mktemp)
           echo "# Multi-Provider Anycast NTP Fallback IPs for Raspberry Pi / RTC Cold-Boot Recovery" > "$TEMP_FILE"
@@ -53,17 +78,26 @@ jobs:
 
             # Anti-Flap Guard: If current IP is active in provider's pool and not forced, preserve it
             if [ "$FORCE_REFRESH" != "true" ] && [ -n "$current_ip" ] && echo "$resolved_pool" | grep -qx "$current_ip"; then
-              echo "✅ $provider ($host): $current_ip active in pool"
+              if probe_ntp_udp "$current_ip"; then
+                echo "✅ $provider ($host): $current_ip active in pool (UDP/123 OK)"
+              else
+                echo "✅ $provider ($host): $current_ip active in pool (UDP/123 probe skipped/timed out)"
+              fi
               echo "${provider}|${host}|${current_ip}" >> "$TEMP_FILE"
             else
-              # IP is missing from pool or force refresh requested: pick candidate not already assigned in TEMP_FILE
+              # IP is missing from pool or force refresh requested: prefer candidate answering UDP/123
               new_ip=""
+              fallback_ip=""
               for cand in $(echo "$resolved_pool" | sort -V); do
                 if ! grep -q "|${cand}$" "$TEMP_FILE" 2>/dev/null; then
-                  new_ip="$cand"
-                  break
+                  [ -z "$fallback_ip" ] && fallback_ip="$cand"
+                  if probe_ntp_udp "$cand"; then
+                    new_ip="$cand"
+                    break
+                  fi
                 fi
               done
+              [ -z "$new_ip" ] && new_ip="$fallback_ip"
 
               if [ -n "$new_ip" ]; then
                 echo "⚡ $provider ($host): updated $current_ip -> $new_ip"
@@ -75,13 +109,13 @@ jobs:
             fi
           done < "$CONF_FILE"
 
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git pull --rebase --autostash origin master
           mv "$TEMP_FILE" "$CONF_FILE"
 
           if ! git diff --quiet "$CONF_FILE"; then
             echo "NTP fallback IPs updated from upstream DNS."
-            git config --local user.email "action@github.com"
-            git config --local user.name "GitHub Action"
-            git pull --rebase origin master || true
             git add "$CONF_FILE"
             git commit -m "chore(ntp): update Anycast fallback NTP server IPs"
             git push origin master
