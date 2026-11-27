@@ -161,7 +161,7 @@ To eliminate this deadlock without forcing users to rely on commercial DNS forwa
    - **Cloudflare**: `162.159.200.1`, `162.159.200.123` (`time.cloudflare.com`)
    - **Google**: `216.239.35.0`, `216.239.35.4` (`time.google.com`)
    - **NIST (US Gov Atomic Clock)**: `129.6.15.28`, `132.163.96.1` (`time.nist.gov`)
-   - **Apple**: `17.253.34.253`, `17.253.2.43` (`time.apple.com`)
+   - **Apple**: `17.253.2.37`, `17.253.2.43` (`time.apple.com`)
    - **Microsoft**: `40.119.6.228`, `168.61.215.74` (`time.windows.com`)
 4. **HTTP only after NTP**: If UDP/123 fails for every candidate, it reads an HTTP `Date` header on port 80. Anycast addresses are tried before the router's web interface, so a router admin page cannot set the clock first. The quick-start compose file adds `SYS_TIME` because Docker does not grant that capability by default, and the container clock is the host clock.
 5. **Automated Weekly Maintenance**: Our dedicated weekly GitHub Actions workflow audits upstream time hostnames and auto-updates the IP list with zero-flap pool validation if providers ever migrate subnets.
@@ -187,7 +187,7 @@ Each fallback IP is mapped to an authoritative Tier-1 Anycast provider so you kn
 - `162.159.200.1`, `162.159.200.123` — **Cloudflare** (`time.cloudflare.com`)
 - `216.239.35.0`, `216.239.35.4` — **Google** (`time.google.com`)
 - `129.6.15.28`, `132.163.96.1` — **NIST US Gov Atomic Clock** (`time.nist.gov`)
-- `17.253.34.253`, `17.253.2.43` — **Apple** (`time.apple.com`)
+- `17.253.2.37`, `17.253.2.43` — **Apple** (`time.apple.com`)
 - `40.119.6.228`, `168.61.215.74` — **Microsoft** (`time.windows.com`)
 
 ```bash
@@ -197,9 +197,9 @@ sudo mkdir -p /etc/systemd/timesyncd.conf.d && sudo tee /etc/systemd/timesyncd.c
 # Cloudflare (time.cloudflare.com): 162.159.200.1 162.159.200.123
 # Google (time.google.com):         216.239.35.0 216.239.35.4
 # NIST Atomic Clock (time.nist.gov): 129.6.15.28 132.163.96.1
-# Apple (time.apple.com):           17.253.34.253 17.253.2.43
+# Apple (time.apple.com):           17.253.2.37 17.253.2.43
 # Microsoft (time.windows.com):     40.119.6.228 168.61.215.74
-FallbackNTP=162.159.200.1 162.159.200.123 216.239.35.0 216.239.35.4 129.6.15.28 132.163.96.1 17.253.34.253 17.253.2.43 40.119.6.228 168.61.215.74
+FallbackNTP=162.159.200.1 162.159.200.123 216.239.35.0 216.239.35.4 129.6.15.28 132.163.96.1 17.253.2.37 17.253.2.43 40.119.6.228 168.61.215.74
 EOF
 sudo systemctl restart systemd-timesyncd
 ```

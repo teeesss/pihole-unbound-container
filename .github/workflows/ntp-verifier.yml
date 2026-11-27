@@ -68,16 +68,24 @@ jobs:
               query_hosts="time.nist.gov time-a-g.nist.gov time-a-b.nist.gov"
             fi
 
-            # Fetch active IP pool (5 queries to capture all round-robin Anycast nodes)
+            # Fetch active IP pool across system + public resolvers to capture GeoDNS/Anycast pools
             resolved_pool=""
             for qh in $query_hosts; do
-              ips=$(for _ in {1..5}; do dig +short "$qh" A 2>/dev/null || true; done | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^(0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.)' || true)
+              ips=$(
+                {
+                  for _ in {1..3}; do dig +short "$qh" A 2>/dev/null || true; done
+                  dig +short @1.1.1.1 "$qh" A 2>/dev/null || true
+                  dig +short @8.8.8.8 "$qh" A 2>/dev/null || true
+                } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^(0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.)' || true
+              )
               resolved_pool=$(printf "%s\n%s" "$resolved_pool" "$ips")
             done
             resolved_pool=$(echo "$resolved_pool" | sed '/^[[:space:]]*$/d' | sort -u)
 
-            # Anti-Flap Guard: If current IP is active in provider's pool and not forced, preserve it
-            if [ "$FORCE_REFRESH" != "true" ] && [ -n "$current_ip" ] && echo "$resolved_pool" | grep -qx "$current_ip"; then
+            # Anti-Flap & Anti-Duplicate Guard: preserve current_ip if active in pool and not already emitted
+            if [ "$FORCE_REFRESH" != "true" ] && [ -n "$current_ip" ] && \
+               ! grep -q "|${current_ip}$" "$TEMP_FILE" 2>/dev/null && \
+               echo "$resolved_pool" | grep -qx "$current_ip"; then
               if probe_ntp_udp "$current_ip"; then
                 echo "✅ $provider ($host): $current_ip active in pool (UDP/123 OK)"
               else
@@ -85,11 +93,11 @@ jobs:
               fi
               echo "${provider}|${host}|${current_ip}" >> "$TEMP_FILE"
             else
-              # IP is missing from pool or force refresh requested: prefer candidate answering UDP/123
+              # IP is missing/duplicate or force refresh requested: pick unique candidate not in TEMP_FILE or remaining CONF_FILE
               new_ip=""
               fallback_ip=""
               for cand in $(echo "$resolved_pool" | sort -V); do
-                if ! grep -q "|${cand}$" "$TEMP_FILE" 2>/dev/null; then
+                if ! grep -q "|${cand}$" "$TEMP_FILE" 2>/dev/null && ! grep -q "|${cand}$" "$CONF_FILE" 2>/dev/null; then
                   [ -z "$fallback_ip" ] && fallback_ip="$cand"
                   if probe_ntp_udp "$cand"; then
                     new_ip="$cand"
@@ -102,9 +110,11 @@ jobs:
               if [ -n "$new_ip" ]; then
                 echo "⚡ $provider ($host): updated $current_ip -> $new_ip"
                 echo "${provider}|${host}|${new_ip}" >> "$TEMP_FILE"
-              else
+              elif ! grep -q "|${current_ip}$" "$TEMP_FILE" 2>/dev/null; then
                 echo "⚠️ $provider ($host): preserving $current_ip (no alternate candidates in pool)"
                 echo "${provider}|${host}|${current_ip}" >> "$TEMP_FILE"
+              else
+                echo "⚠️ $provider ($host): skipping duplicate $current_ip with no alternate candidates"
               fi
             fi
           done < "$CONF_FILE"
