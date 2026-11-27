@@ -1,26 +1,50 @@
 # Pi-hole + Unbound Container
 
-[![Build Status](https://github.com/teeesss/pihole-unbound-container/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/teeesss/pihole-unbound-container/actions/workflows/docker-publish.yml)
+[![Build and Publish](https://github.com/teeesss/pihole-unbound-container/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/teeesss/pihole-unbound-container/actions/workflows/docker-publish.yml)
 [![Update Checker](https://github.com/teeesss/pihole-unbound-container/actions/workflows/update-checker.yml/badge.svg)](https://github.com/teeesss/pihole-unbound-container/actions/workflows/update-checker.yml)
+[![CI Unit Tests](https://github.com/teeesss/pihole-unbound-container/actions/workflows/ci-tests.yml/badge.svg)](https://github.com/teeesss/pihole-unbound-container/actions/workflows/ci-tests.yml)
+[![NTP Fallback Verifier](https://github.com/teeesss/pihole-unbound-container/actions/workflows/ntp-verifier.yml/badge.svg)](https://github.com/teeesss/pihole-unbound-container/actions/workflows/ntp-verifier.yml)
 
-A **single-container**, self-updating solution pairing [Pi-hole](https://pi-hole.net/) with [Unbound](https://nlnetlabs.nl/projects/unbound/about/) for recursive, privacy-focused, ad-blocking DNS on your local network.
+A **single-container**, self-updating DNS solution pairing [Pi-hole v6](https://pi-hole.net/) with a source-compiled [Unbound](https://nlnetlabs.nl/projects/unbound/about/) recursive DNSSEC resolver for `linux/amd64` and `linux/arm64`.
 
 > [!NOTE]
-> This repository provides an **automated container build pipeline**. It is not a support forum for Pi-hole or Unbound. For product help, see [Reference & Support](#-reference--support).
+> This repository provides an **automated container build and verification pipeline** tracking upstream releases (`VERSION` currently tracks Pi-hole `2026.11.0` + Unbound `release-1.26.2`). For general Pi-hole or Unbound product support, see [Reference & Support](#-reference--support).
+
+---
+
+## Contents
+
+- [What Is This?](#what-is-this)
+- [Quick Start](#-quick-start)
+- [Verification](#-verification)
+- [Configuration Reference](#-configuration-reference)
+- [Cold-Boot DNSSEC & Time Recovery](#-cold-boot-dnssec--time-recovery-raspberry-pi--sbcs)
+- [Advanced Configuration](#-advanced-configuration)
+- [Updating, Pinning & Rollback](#-updating-pinning--rollback)
+- [Troubleshooting](#-troubleshooting)
+- [Automation Architecture](#-automation-architecture)
+- [Contributing & Local Tests](#-contributing--local-tests)
+- [Reference & Support](#-reference--support)
 
 ---
 
 ## What Is This?
 
-This container runs two services side-by-side in a single Docker image:
+Instead of running two separate containers or forwarding your DNS queries to third-party resolvers (`1.1.1.1`, `8.8.8.8`), this image packages both daemons inside one container:
 
-- **Pi-hole** — a DNS sinkhole that blocks ads and trackers at the network level for every device on your network.
-- **Unbound** — a validating, recursive DNS resolver. Compiled dynamically from source in a multi-stage Docker build to match the exact pinned version, rather than relying on stale distribution packages. It queries authoritative DNS servers directly instead of forwarding to a third-party provider like Google (`8.8.8.8`) or Cloudflare (`1.1.1.1`).
+```
+LAN Client ─▶ Port 53 (Pi-hole FTL) ─▶ 127.0.0.1#5335 (Unbound) ─▶ Authoritative Root/TLD/NS
+               │                         │
+         Blocks ads &              Validates DNSSEC,
+         trackers locally          minimizes QNAMEs,
+                                   caches responses
+```
 
-Together they give you **ad-blocking**, **DNSSEC validation**, and **DNS privacy** — no third-party resolver ever sees your query history.
+- **Pi-hole (v6)** — Network-wide DNS sinkhole and embedded web admin UI (FTL).
+- **Unbound** — Validating recursive resolver **compiled from source** during multi-stage Docker builds (`linux/amd64` and `linux/arm64`) to track exact upstream NLnetLabs tags rather than lagging distro packages.
 
 > [!TIP]
-> New to Pi-hole? Start with the official [Pi-hole documentation](https://docs.pi-hole.net/). New to Unbound? Read the [Pi-hole + Unbound guide](https://docs.pi-hole.net/guides/dns/unbound/).
+> New to Pi-hole? Start with the [Pi-hole documentation](https://docs.pi-hole.net/). Want background on recursive DNS? Read the [Pi-hole + Unbound guide](https://docs.pi-hole.net/guides/dns/unbound/).
 
 ---
 
@@ -28,11 +52,12 @@ Together they give you **ad-blocking**, **DNSSEC validation**, and **DNS privacy
 
 ### Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/) installed.
-- A host on your local network (Raspberry Pi, VM, NAS, old laptop, etc.).
-- Port **53** (DNS) and **80** (Pi-hole Web UI) available on the host.
+- [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/).
+- A host on your local network (Raspberry Pi, x86 VM, NAS, mini PC, etc.).
+- Ports **53/tcp**, **53/udp**, and **80/tcp** free on the host.
+  - On Ubuntu/Debian hosts running `systemd-resolved`, port 53 is often bound by the local stub listener. If container startup fails on port 53, see [Troubleshooting](#-troubleshooting).
 
-### 1. Create a `docker-compose.yml`
+### 1. Create `docker-compose.yml`
 
 ```yaml
 services:
@@ -43,17 +68,20 @@ services:
     environment:
       TZ: 'America/Chicago'                          # Set to your timezone
       FTLCONF_webserver_api_password: 'changeme'     # Pi-hole v6 admin password
-      FTLCONF_dns_upstreams: '127.0.0.1#5335'        # Points Pi-hole at the bundled Unbound
+      FTLCONF_dns_upstreams: '127.0.0.1#5335'        # Points Pi-hole at bundled Unbound
       FTLCONF_dns_dnssec: 'true'                     # Enable DNSSEC validation
+      FTLCONF_dns_listeningMode: 'ALL'               # Required in bridge mode for LAN clients
+      FTLCONF_ntp_ipv4_active: 'false'               # Avoid UDP/123 conflict with host NTP
+      FTLCONF_ntp_ipv6_active: 'false'
     ports:
-      - "53:53/tcp"                    # DNS (TCP)
-      - "53:53/udp"                    # DNS (UDP)
-      - "80:80/tcp"                    # Pi-hole web dashboard
+      - "53:53/tcp"                                  # DNS (TCP)
+      - "53:53/udp"                                  # DNS (UDP)
+      - "80:80/tcp"                                  # Pi-hole web dashboard
     volumes:
-      - './etc-pihole:/etc/pihole'           # Persistent Pi-hole config
-      - './etc-dnsmasq.d:/etc/dnsmasq.d'     # Persistent dnsmasq config
+      - './etc-pihole:/etc/pihole'                   # Persistent Pi-hole config & gravity DB
+      - './etc-dnsmasq.d:/etc/dnsmasq.d'             # Optional custom dnsmasq configs
     cap_add:
-      - SYS_TIME                       # Cold-boot NTP sets the host clock
+      - SYS_TIME                                     # Lets cold-boot recovery fix skewed host clock
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "dig @127.0.0.1 -p 5335 google.com +short && dig @127.0.0.1 google.com +short || exit 1"]
@@ -64,7 +92,13 @@ services:
 ```
 
 > [!WARNING]
-> Pi-hole v6 replaced the `WEBPASSWORD` environment variable with `FTLCONF_webserver_api_password`. If you are coming from an older guide, update your compose file accordingly. See the [Pi-hole v6 Docker documentation](https://github.com/pi-hole/docker-pi-hole) for all available `FTLCONF_` variables.
+> **Pi-hole v6 breaking changes**:
+> - `WEBPASSWORD` was replaced by `FTLCONF_webserver_api_password`.
+> - `PIHOLE_DNS_` was replaced by `FTLCONF_dns_upstreams`.
+> - Setting `FTLCONF_dns_listeningMode: 'ALL'` allows queries arriving across Docker's bridge interface. **Never** forward port 53 through your internet router (do not run an open resolver).
+
+> [!NOTE]
+> **Seeing individual client IPs (`network_mode: host`)**: Docker's default bridge NAT can mask LAN client source IPs as the Docker gateway IP. If you want per-device client visibility in Pi-hole's Query Log, replace `ports:` with `network_mode: host` (and optionally set `FTLCONF_dns_listeningMode: 'LOCAL'`).
 
 ### 2. Start the Container
 
@@ -72,123 +106,143 @@ services:
 docker compose up -d
 ```
 
+Watch startup logs if this is your first launch:
+
+```bash
+docker compose logs -f pihole
+```
+
 ### 3. Access the Dashboard
 
-Open `http://<HOST_IP>/admin` in your browser and log in with the password you set above.
+Open `http://<HOST_IP>/admin` in your browser and log in with `FTLCONF_webserver_api_password`.
 
 > [!TIP]
-> If port 80 is occupied by another service, Pi-hole's embedded web server (FTL) will automatically fall back to port **8080**. Try `http://<HOST_IP>:8080/admin` if the default doesn't respond.
+> If port 80 is busy on the host (for example when using `network_mode: host`), Pi-hole FTL automatically falls back to port **8080** (`http://<HOST_IP>:8080/admin`), or map `"8080:80/tcp"` in `ports:`.
 
 ### 4. Point Your Network at Pi-hole
 
-Set your **router's DHCP DNS server** to the IP address of the host running this container. All devices on the network will then use Pi-hole for DNS.
-
-> [!IMPORTANT]
-> For router-specific instructions, see [Pi-hole's post-install guide](https://docs.pi-hole.net/main/post-install/).
+Set your **router's DHCP DNS server** to the LAN IP of the Docker host (or point individual devices during testing). See [Pi-hole's post-install guide](https://docs.pi-hole.net/main/post-install/) for router examples.
 
 ---
 
 ## ✅ Verification
 
-After starting the container, confirm everything is working:
+After the container reports `healthy` (`docker ps`), confirm both daemons and DNSSEC validation work end to end:
 
-### Test DNS Resolution (Unbound)
+### 1. Test Unbound Recursive Resolution (Internal Port 5335)
+
 ```bash
-docker exec -it pihole dig @127.0.0.1 -p 5335 google.com
+docker exec pihole dig @127.0.0.1 -p 5335 google.com
 ```
-**Expected**: `status: NOERROR` with an IP address in the answer section.
+**Expected**: `status: NOERROR` with an `ANSWER SECTION` IP.
 
-### Test DNSSEC Validation
+### 2. Test DNSSEC Validation
+
 ```bash
-# Should SUCCEED — look for the 'ad' (Authentic Data) flag in the output
-docker exec -it pihole dig @127.0.0.1 -p 5335 sigok.verteiltesysteme.net
+# Valid DNSSEC domain — MUST succeed with the 'ad' (Authentic Data) flag
+docker exec pihole dig @127.0.0.1 -p 5335 sigok.verteiltesysteme.net +dnssec
 
-# Should FAIL with SERVFAIL — the signature on this domain is intentionally broken
-docker exec -it pihole dig @127.0.0.1 -p 5335 sigfail.verteiltesysteme.net
+# Broken DNSSEC signature — MUST fail with status: SERVFAIL
+docker exec pihole dig @127.0.0.1 -p 5335 sigfail.verteiltesysteme.net
 ```
 
-### Test Pi-hole Ad-blocking
+### 3. Test End-to-End Pi-hole Filtering (Port 53)
+
 ```bash
-# Should return 0.0.0.0 or NXDOMAIN (blocked)
-docker exec -it pihole dig @127.0.0.1 ads.google.com
+# Valid query routed Pi-hole -> Unbound
+docker exec pihole dig @127.0.0.1 cloudflare.com +short
+
+# Blocked ad domain (after gravity lists are active; typically returns 0.0.0.0)
+docker exec pihole dig @127.0.0.1 ads.google.com +short
 ```
 
 ---
 
-## ⚙️ Configuration
+## ⚙️ Configuration Reference
 
-### Pi-hole DNS Settings
+### Environment Variables
 
-The `FTLCONF_dns_upstreams: '127.0.0.1#5335'` environment variable tells Pi-hole to forward all DNS queries to the bundled Unbound resolver on port 5335. This is configured automatically when you use the compose file above. The image also sets `FTLCONF_misc_dnsmasq_lines=edns-packet-max=1232` so Pi-hole's packet cap matches Unbound. Overriding that variable replaces the whole list, so keep `edns-packet-max=1232` in the value.
+| Variable | Default / Example | Purpose |
+|---|---|---|
+| `TZ` | `America/Chicago` | Container timezone for logs and scheduled gravity updates |
+| `FTLCONF_webserver_api_password` | `'changeme'` | Pi-hole v6 Web UI / API password |
+| `FTLCONF_dns_upstreams` | `'127.0.0.1#5335'` | Routes all Pi-hole upstream queries to bundled Unbound |
+| `FTLCONF_dns_dnssec` | `'true'` | Enables DNSSEC validation indicator in Pi-hole |
+| `FTLCONF_dns_listeningMode` | `'ALL'` | Required in Docker bridge mode (`'LOCAL'` works with `network_mode: host`) |
+| `FTLCONF_misc_dnsmasq_lines` | `edns-packet-max=1232` *(baked in image)* | Matches Pi-hole EDNS packet cap to Unbound's `1232` byte cap. Overriding replaces the entire list, so keep `edns-packet-max=1232` if customized |
+| `FTLCONF_ntp_ipv4_active` / `ipv6` | `'false'` (recommended) | Disables Pi-hole's built-in NTP server when host runs `systemd-timesyncd` or `chrony` |
+| `AUTO_TIME_SYNC` | `'true'` | Enables/disables cold-boot clock recovery (`false` or `0` opts out) |
+| `CUSTOM_NTP_IPS` | unset (e.g. `'192.168.1.1 10.0.0.5'`) | Space- or comma-separated private/LAN NTP IPs tried first during cold-boot recovery |
+| `PIHOLE_UID` / `PIHOLE_GID` | image default | Optional host UID/GID mapping for `./etc-pihole` volume ownership |
 
-To verify or change it manually:
-1. Open the Pi-hole dashboard → **Settings** → **DNS**.
-2. Uncheck all upstream DNS servers (Google, Cloudflare, etc.).
-3. Under **Custom DNS (IPv4)**, enter `127.0.0.1#5335`.
-4. Click **Save**.
+### Pre-Tuned Unbound Defaults (`unbound-pihole.conf`)
+
+The bundled Unbound configuration ([`docker/unbound-pihole.conf`](docker/unbound-pihole.conf)) listens internally on `127.0.0.1:5335` (not exposed outside the container) with these tuned defaults:
+
+- **Resilience (RFC 8767 `serve-expired`)**: `serve-expired: yes`, `serve-expired-ttl: 86400` (24h), `serve-expired-client-timeout: 1800` ms — serves stale cached records if WAN/upstreams temporarily stall.
+- **Prefetching**: `prefetch: yes` and `prefetch-key: yes` — refreshes hot records and DNSKEYs proactively before TTL expiration.
+- **Cache & Socket Buffers**: `msg-cache-size: 64m`, `rrset-cache-size: 128m`, `so-rcvbuf: 4m`, `so-sndbuf: 4m`, `num-threads: 1`, `num-queries-per-thread: 4096`.
+- **DNSSEC & Trust Anchors**: RFC 5011 auto-updating trust anchor (`/var/lib/unbound/root.key` initialized via `unbound-anchor` on startup), `harden-dnssec-stripped: yes`, `harden-glue: yes`, and fresh ICANN `/var/lib/unbound/root.hints` baked at build time (with startup download fallback).
+- **Privacy & Hardening**: `qname-minimisation: yes`, `hide-identity: yes`, `hide-version: yes`, `harden-below-nxdomain: yes`, `edns-buffer-size: 1232`, `use-caps-for-id: no`, and RFC 1918 / link-local / ULA `private-address` DNS rebinding protection.
+- **IPv6**: Disabled by default (`do-ip6: no`, `prefer-ip6: no`) to avoid timeouts on IPv4-only networks. Override via a custom mount if you have native IPv6.
 
 > [!TIP]
-> Port 5335 is internal to the container — it is not exposed to your network. Only Pi-hole can reach Unbound on this port.
+> Startup runs `unbound-checkconf` pre-flight validation and checks `/proc/<pid>/stat` so the container fails fast (`exit 1`) rather than silently serving broken DNS if a custom config is invalid.
 
-### IPv6
+---
 
-The bundled Unbound configuration has IPv6 disabled by default (`do-ip6: no`). If your network has native IPv6 connectivity and you want Unbound to query authoritative servers over IPv6, mount a custom config (see below) and set `do-ip6: yes`.
+## ⏱️ Cold-Boot DNSSEC & Time Recovery (Raspberry Pi & SBCs)
+
+### The Problem: The "Chicken-and-Egg" Deadlock
+
+Single-board computers like the **Raspberry Pi lack a battery-backed hardware Real-Time Clock (RTC)** (Pi 1–4 have no RTC chip; Pi 5 has an RTC header requiring an optional battery).
+
+Raspberry Pi OS and Debian use `fake-hwclock` to save the clock periodically to `/etc/fake-hwclock.data`, which breaks in three common cases:
+- **Power cuts**: Abrupt power loss prevents saving shutdown time, reverting the clock to an older save.
+- **Extended downtime**: Being unplugged for days or weeks leaves the restored timestamp stale on reboot.
+- **Fresh/corrupt SD card**: Clock starts at Unix epoch (`1970-01-01`).
+
+When this happens, DNS breaks permanently until manual intervention:
+1. **Shared Kernel Clock**: Containers share the host kernel's `CLOCK_REALTIME`.
+2. **DNSSEC Rejects All Signatures**: Unbound validates DNSSEC `RRSIG` windows (typically 7–14 days). A stale or 1970 clock causes Unbound to return `SERVFAIL` on **every DNS query**.
+3. **NTP Deadlock**: Host `systemd-timesyncd` or `chrony` tries to resolve `pool.ntp.org` through Pi-hole (`127.0.0.1`), gets `SERVFAIL`, never syncs time, and leaves DNSSEC stuck in `SERVFAIL`.
+
+### The Autonomous Solution
+
+Before Unbound initializes DNSSEC, [`custom-entrypoint.sh`](docker/custom-entrypoint.sh) runs `sync_clock_if_skewed`:
+
+1. **Zero-Cost Normal Boot Guard**: Compares system clock year against `/etc/build_year` (baked at build time). If `build_year <= current_year <= 2038`, it exits immediately with **zero network traffic**.
+2. **Candidate Order (NTP First)**: Queries UDP/123 via `busybox ntpd` (bounded by a 5-second timeout per target so firewalled IPs never hang boot):
+   - `CUSTOM_NTP_IPS` (if set, space- or comma-separated)
+   - Local default gateway IP (`ip route` `default via ...`)
+   - Built-in Tier-1 Anycast NTP servers from [`docker/ntp-servers.conf`](docker/ntp-servers.conf):
+     - **Cloudflare**: `162.159.200.1`, `162.159.200.123` (`time.cloudflare.com`)
+     - **Google**: `216.239.35.0`, `216.239.35.4` (`time.google.com`)
+     - **NIST (US Gov Atomic Clock)**: `129.6.15.28`, `132.163.96.1` (`time.nist.gov`)
+     - **Apple**: `17.253.2.37`, `17.253.2.43` (`time.apple.com`)
+     - **Microsoft**: `40.119.6.228`, `168.61.215.74` (`time.windows.com`)
+3. **HTTP `Date` Fallback (Last Resort)**: Only if every UDP/123 probe fails, reads an HTTP `Date` header on port 80 (`--max-redirect=0`, trying `CUSTOM_NTP_IPS`, then Anycast IPs, then the router gateway) and sets the clock via `date -u` (with BusyBox `-D` format fallback).
+4. **Weekly Upstream Audit**: `.github/workflows/ntp-verifier.yml` checks DNS pools and UDP/123 reachability weekly and keeps all 10 provider IPs deduplicated and current.
 
 > [!NOTE]
-> For IPv6 guidance, see the [Pi-hole documentation](https://docs.pi-hole.net/) and the [Unbound configuration reference](https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound.conf.html).
+> `cap_add: [SYS_TIME]` is required for the container to update the shared host kernel clock during cold-boot recovery. If you prefer host-only time management or run air-gapped, omit `SYS_TIME` and set `AUTO_TIME_SYNC=false`.
 
-### ⏱️ Cold-Boot DNSSEC & Time Recovery (Raspberry Pi & SBCs)
+### Privacy & Opt-Out Controls
 
-#### The Problem: The "Chicken-and-Egg" Deadlock
-Single-board computers like the **Raspberry Pi lack a battery-backed hardware Real-Time Clock (RTC)** (Pi 1–4 lack an RTC chip entirely; Pi 5 has an RTC header but requires an optional battery accessory).
-
-To compensate, Raspberry Pi OS and Debian-based distros install `fake-hwclock`, which periodically saves the current time to a file on the SD card (`/etc/fake-hwclock.data`) and restores it on boot. However, `fake-hwclock` fails in common real-world scenarios:
-- **Ungraceful Power Cuts**: An abrupt power outage prevents `fake-hwclock` from writing its shutdown timestamp, resetting the clock back to the last hourly cron save or previous boot time.
-- **Extended Downtime**: If the device is unplugged or powered off for several days or weeks, `fake-hwclock` restores a stale date from the past when power returns.
-- **Corrupt / Fresh Installations**: New SD card flashes or corrupted storage default the hardware clock to the Unix epoch (`1970-01-01`).
-
-When the host boots under any of these conditions, a fatal deadlock occurs:
-1. **Container Shares Kernel Clock**: Docker containers do not maintain an independent hardware clock; they share the host Linux kernel's `CLOCK_REALTIME`. If the Raspberry Pi boots into the past, the container's clock is identical.
-2. **DNSSEC Signature Rejection**: Unbound enforces cryptographic DNSSEC validation (`harden-dnssec-stripped: yes`). It validates upstream digital signatures (`RRSIG`) against the local clock. Because RRSIG records have strict validity windows (typically 7 to 14 days), a clock set to 1970 or an outdated `fake-hwclock` date evaluates all signatures as expired or not yet valid. Unbound returns `SERVFAIL` on **every single DNS query**.
-3. **Deadlock in NTP Resolution**: The host's NTP daemon (`systemd-timesyncd` or `chrony`) attempts to sync time by resolving `pool.ntp.org` via Pi-hole (`127.0.0.1`). Because Unbound returns `SERVFAIL`, DNS resolution fails. Because DNS is dead, NTP cannot resolve the time servers. Because time cannot sync, DNSSEC remains broken permanently. The device is deadlocked until manual intervention.
-
-#### The Autonomous Solution
-To eliminate this deadlock without forcing users to rely on commercial DNS forwarders (1.1.1.1, 8.8.8.8), the container includes an autonomous, guarded clock-recovery mechanism in its entrypoint:
-
-1. **Guarded Execution**: The recovery script checks if the system clock year is behind the image build year (`/etc/build_year`). **If your system time is already current (normal boot), this function exits in milliseconds with zero network requests.**
-2. **Local Router NTP First**: The container reads the default gateway from the kernel routing table. If that router serves NTP, time syncs on the LAN with no external query.
-3. **Multi-Vendor Anycast NTP**: If router NTP does not set a sane clock, the container queries these Tier-1 servers by raw IP, still with NTP, before it trusts any HTTP `Date` header:
-   - **Cloudflare**: `162.159.200.1`, `162.159.200.123` (`time.cloudflare.com`)
-   - **Google**: `216.239.35.0`, `216.239.35.4` (`time.google.com`)
-   - **NIST (US Gov Atomic Clock)**: `129.6.15.28`, `132.163.96.1` (`time.nist.gov`)
-   - **Apple**: `17.253.2.37`, `17.253.2.43` (`time.apple.com`)
-   - **Microsoft**: `40.119.6.228`, `168.61.215.74` (`time.windows.com`)
-4. **HTTP only after NTP**: If UDP/123 fails for every candidate, it reads an HTTP `Date` header on port 80. Anycast addresses are tried before the router's web interface, so a router admin page cannot set the clock first. The quick-start compose file adds `SYS_TIME` because Docker does not grant that capability by default, and the container clock is the host clock.
-5. **Automated Weekly Maintenance**: Our dedicated weekly GitHub Actions workflow audits upstream time hostnames and auto-updates the IP list with zero-flap pool validation if providers ever migrate subnets.
-
-#### Privacy & Opt-Out Controls
-If you operate in an air-gapped environment or prefer to manage system time exclusively through host tools:
-
-- **Disable entirely**: Set `AUTO_TIME_SYNC=false` in your `docker-compose.yml` or `.env`:
+- **Disable recovery completely**:
   ```yaml
   environment:
-    - AUTO_TIME_SYNC=false
+    AUTO_TIME_SYNC: 'false'
   ```
-- **Use internal corporate/homelab NTP**: Specify your own private NTP server IPs:
+- **Use internal LAN/corporate NTP servers first**:
   ```yaml
   environment:
-    - CUSTOM_NTP_IPS=192.168.1.1 10.0.0.5
+    CUSTOM_NTP_IPS: '192.168.1.1 10.0.0.5'
   ```
 
-#### 💡 Bonus: Fix for Bare-Metal (Non-Container) Pi-hole Devices
-If you also run bare-metal Pi-holes or standard Raspberry Pi OS devices (outside Docker) that experience this same power-outage deadlock, run this single command on the Raspberry Pi host.
+### Bonus: Fix for Bare-Metal (Non-Container) Raspberry Pi Hosts
 
-Each fallback IP is mapped to an authoritative Tier-1 Anycast provider so you know exactly which servers are queried:
-- `162.159.200.1`, `162.159.200.123` — **Cloudflare** (`time.cloudflare.com`)
-- `216.239.35.0`, `216.239.35.4` — **Google** (`time.google.com`)
-- `129.6.15.28`, `132.163.96.1` — **NIST US Gov Atomic Clock** (`time.nist.gov`)
-- `17.253.2.37`, `17.253.2.43` — **Apple** (`time.apple.com`)
-- `40.119.6.228`, `168.61.215.74` — **Microsoft** (`time.windows.com`)
+If you also run bare-metal Pi-hole or standard Raspberry Pi OS hosts without Docker, drop this config on the host so `systemd-timesyncd` always has DNS-free Anycast fallbacks:
 
 ```bash
 sudo mkdir -p /etc/systemd/timesyncd.conf.d && sudo tee /etc/systemd/timesyncd.conf.d/fallback-raw-ips.conf << 'EOF'
@@ -203,7 +257,6 @@ FallbackNTP=162.159.200.1 162.159.200.123 216.239.35.0 216.239.35.4 129.6.15.28 
 EOF
 sudo systemctl restart systemd-timesyncd
 ```
-This forces the host `systemd-timesyncd` daemon to use raw Anycast IPs on cold boot without requiring DNS. It persists across reboots and Raspberry Pi OS updates.
 
 ---
 
@@ -211,30 +264,27 @@ This forces the host `systemd-timesyncd` daemon to use raw Anycast IPs on cold b
 
 ### Custom Unbound Settings
 
-Mount a custom config file to extend or override the defaults:
+Mount a drop-in `.conf` file into `/etc/unbound/unbound.conf.d/` (included automatically by `/etc/unbound/unbound.conf`):
 
 ```yaml
 volumes:
-  - './my-unbound.conf:/etc/unbound/unbound.conf.d/custom.conf'
+  - './my-unbound.conf:/etc/unbound/unbound.conf.d/custom.conf:ro'
 ```
 
-**Multi-core performance** — if your host has multiple CPU cores:
+**Multi-core tuning example** (for multi-core x86/ARM servers; also update `do-ip6: yes` here if using native IPv6):
 
 ```ini
 server:
-    num-threads: 4               # Match your core count
-    msg-cache-slabs: 4           # Power of 2, reduces lock contention
+    num-threads: 4               # Match CPU cores
+    msg-cache-slabs: 4           # Power of 2 to reduce lock contention
     rrset-cache-slabs: 4
     infra-cache-slabs: 4
     key-cache-slabs: 4
 ```
 
-> [!NOTE]
-> For the complete list of Unbound options, see the [unbound.conf man page](https://unbound.docs.nlnetlabs.nl/en/latest/manpages/unbound.conf.html). For performance tuning tips, see the [Unbound Performance Tuning guide](https://unbound.docs.nlnetlabs.nl/en/latest/topics/core/performance.html).
+### Capability Hardening
 
-### Security Hardening
-
-Drop all Linux capabilities and add back only the required ones:
+To drop default Docker capabilities and grant only the minimum needed:
 
 ```yaml
 cap_drop:
@@ -244,33 +294,46 @@ cap_add:
   - CHOWN
   - SETUID
   - SETGID
-  - SYS_TIME
+  - SYS_TIME                     # Omit only if AUTO_TIME_SYNC=false
 ```
 
-`SYS_TIME` is what lets the cold-boot NTP step set the clock. Dropping it leaves that step unable to change the time.
-
 > [!CAUTION]
-> Capability requirements may change between Pi-hole versions. Always test after upgrading. See the [Pi-hole Docker repo](https://github.com/pi-hole/docker-pi-hole) for the latest guidance.
+> Required capabilities can change across upstream Pi-hole releases. Always check `docker logs pihole` after upgrading if you restrict capabilities.
 
 ---
 
-## ⏪ Rollback & Version Pinning
+## ⏪ Updating, Pinning & Rollback
 
-All versioned images are published to the [GitHub Container Registry](https://github.com/teeesss/pihole-unbound-container/pkgs/container/pihole-unbound-container). 
+### Available Image Tags
+
+Every build publishes multi-arch images (`linux/amd64`, `linux/arm64`) to [GitHub Container Registry](https://github.com/teeesss/pihole-unbound-container/pkgs/container/pihole-unbound-container):
+
+| Tag Format | Example | Behavior |
+|---|---|---|
+| `:latest` | `ghcr.io/teeesss/pihole-unbound-container:latest` | Always tracks the latest tested release |
+| `:<PIHOLE>-<UNBOUND>` | `ghcr.io/teeesss/pihole-unbound-container:2026.11.0-1.26.2` | **Recommended for pinning**: locks both Pi-hole and Unbound versions |
+| `:<PIHOLE>` | `ghcr.io/teeesss/pihole-unbound-container:2026.11.0` | Pins the Pi-hole release |
 
 > [!NOTE]
-> Pi-hole versions follow the date-based tags of the official [pi-hole/docker-pi-hole releases](https://github.com/pi-hole/docker-pi-hole/releases) (e.g., `2026.05.0`), not the core Pi-hole application version (e.g., `v6.4.2`). Unbound versions follow the official [NLnetLabs/unbound tags](https://github.com/NLnetLabs/unbound/tags) (e.g. `1.25.1`).
+> Pi-hole image tags use date-based versions from [`pi-hole/docker-pi-hole`](https://github.com/pi-hole/docker-pi-hole/releases) (e.g., `2026.11.0`), not Core/FTL semver tags. Unbound tags track [`NLnetLabs/unbound`](https://github.com/NLnetLabs/unbound/tags) without the `release-` prefix (e.g., `1.26.2`).
 
-Following container best practices, images are tagged with both upstream versions combined (`[PIHOLE_VERSION]-[UNBOUND_VERSION]`) to guarantee immutable, reproducible deployments.
+### Manual Update & Cleanup
 
-To pin to a specific version:
-
-```yaml
-# In your docker-compose.yml
-image: ghcr.io/teeesss/pihole-unbound-container:2026.10.0-1.26.2
+```bash
+docker compose pull
+docker compose up -d --force-recreate
+docker image prune -f            # Reclaims disk space from old images (helpful on SD cards)
 ```
 
-Then recreate the container:
+### Rollback to a Pinned Version
+
+Set the exact tag in `docker-compose.yml`:
+
+```yaml
+image: ghcr.io/teeesss/pihole-unbound-container:2026.11.0-1.26.2
+```
+
+Then recreate:
 
 ```bash
 docker compose up -d --force-recreate
@@ -282,78 +345,77 @@ docker compose up -d --force-recreate
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
-| Container exits immediately | Port 53 already in use | Stop `systemd-resolved` or other DNS services: `sudo systemctl disable --now systemd-resolved` |
-| `dig` returns SERVFAIL for everything | Unbound failed to start | Check logs: `docker logs pihole` and look for Unbound errors |
-| No `ad` flag on DNSSEC queries | DNSSEC not enabled | Verify `FTLCONF_dns_dnssec: 'true'` is set in your environment |
-| Dashboard unreachable on port 80 | Port 80 conflict | Try port 8080 (`http://<IP>:8080/admin`) — FTL auto-fallback |
-| Slow first query after restart | Normal Unbound behavior | Unbound has an empty cache on startup — it warms up within minutes |
-| Password not working after upgrade | Pi-hole v6 env var change | Replace `WEBPASSWORD` with `FTLCONF_webserver_api_password` |
-
-> [!NOTE]
-> For detailed help, see the [Pi-hole FAQ](https://docs.pi-hole.net/) and the [Unbound documentation](https://unbound.docs.nlnetlabs.nl/en/latest/).
+| Container exits immediately on port 53 | Host `systemd-resolved` or another DNS daemon holds port 53 | Check `sudo ss -tulpn \| grep :53`; disable stub listener via `DNSStubListener=no` in `/etc/systemd/resolved.conf` and restart `systemd-resolved` |
+| LAN queries time out or show as refused | Docker bridge NAT needs `listeningMode = ALL` | Set `FTLCONF_dns_listeningMode: 'ALL'` in `environment:` (or switch to `network_mode: host`) |
+| `dig` returns `SERVFAIL` for all domains | Skewed host clock after cold boot, or custom Unbound config error | Check `docker logs pihole` for clock recovery or `unbound-checkconf` errors; confirm `cap_add: [SYS_TIME]` on RTC-less hosts |
+| No `ad` flag on `dig +dnssec` | DNSSEC disabled in Pi-hole, or querying an unsigned domain | Ensure `FTLCONF_dns_dnssec: 'true'` and test against `sigok.verteiltesysteme.net` or `cloudflare.com` |
+| Dashboard unreachable on port 80 | Port 80 conflict on host | FTL falls back to `:8080` (`http://<IP>:8080/admin`), or map `"8080:80/tcp"` in Compose |
+| Password rejected after v6 upgrade | Legacy `WEBPASSWORD` variable | Switch to `FTLCONF_webserver_api_password` and recreate container |
+| `unhealthy` container status | One of the two daemons failed internal `dig` check | Inspect health output: `docker inspect --format='{{json .State.Health}}' pihole` and check `docker logs pihole` |
 
 ---
 
 ## 🤖 Automation Architecture
 
-This repository is **fully autonomous** and handles dependencies robustly. The pipeline checks for new stable upstream releases of **either** Pi-hole or Unbound hourly. If a new version of either package is detected, an adaptive security evaluation classifies the release and applies an appropriate cooling buffer before automated promotion.
+This repository runs an autonomous GitHub Actions pipeline with decoupled release cooling, native multi-arch builds, and automated unit + live container integration checks.
 
-### Release Timelines & Buffers
+### Adaptive Release Buffers
 
-| Tier | Window | Trigger Criteria | Target Scenario |
+| Tier | Cooling Window | Trigger Criteria | Target Scenario |
 |---|---|---|---|
-| 🚨 **Security Fast-Track** | **12 Hours** | Upstream release notes or git commit messages contain CVE IDs (`CVE-\d{4}-\d+`) or critical keywords: `critical`, `security vulnerability`, `remote code execution`, `rce`, `denial of service`, `dos`, `dnssec bypass`, `cache poisoning`, `buffer overflow`, `memory corruption`, `zero-day` | Active vulnerability patches (e.g. Unbound `1.26.2` fixing `CVE-2026-35501`) |
-| ⏱️ **Standard Baseline** | **24 Hours** | Normal feature, maintenance, or non-critical bugfix releases without security flags | Routine upstream updates; allows 24h for upstream community bug detection |
-| ⚡ **Emergency Bypass** | **0 Hours** | Manual workflow dispatch (`force_immediate: true`) or custom `override_buffer_hours` | Zero-day immediate deployment without waiting for cooling buffers |
+| 🚨 **Security Fast-Track** | **12 Hours** | Release notes or tag commit message match CVE IDs (`CVE-\d{4}-\d+`) or security indicators (`critical/high severity`, `rce`, `remote code execution`, `denial of service`, `dos`, `dnssec bypass`, `cache poisoning`, `poisoning`, `spoofing`, `buffer overflow`, `memory corruption`, `privilege escalation`, `arbitrary code`, `vulnerability`, `security patch/fix/update/advisory`, `zero-day`/`0-day`) — normalized across line wraps and hyphens | Active vulnerability patches (e.g., Unbound `1.26.2` fixing `CVE-2026-35501`) |
+| ⏱️ **Standard Baseline** | **24 Hours** | Routine releases without security flags | Gives upstream 24h to catch regressions before auto-build |
+| ⚡ **Emergency Bypass** | **0 Hours** (or custom) | `workflow_dispatch` with `force_immediate: true` or `override_buffer_hours` | Immediate zero-day response |
 
 > [!TIP]
-> **Decoupled Promotion**: Pi-hole and Unbound version lifecycles are evaluated independently. If one component is currently cooling, the other is never blocked and promotes immediately when its own cooling window clears.
+> **Decoupled Promotion**: Pi-hole and Unbound evaluate independently. A cooling Unbound release never delays a ready Pi-hole update (and vice versa). Cooling releases are recorded in `PENDING_RELEASES.md` with static `Ready At (UTC)` timestamps (zero hourly commit noise) and automatically removed once promoted.
 
-### Update Pipeline
+### Pipeline Flow
 
 ```
 GitHub Actions (hourly cron: 0 * * * *)
          │
          ▼
-  fetch_release() ─── GitHub Releases API (Pi-hole)
-         │        ─── GitHub Tags + Commit API (Unbound)
-         │              └── Docker Hub Registry API (fallback)
-         ▼
-  ┌─ Adaptive Security & Decoupled Buffer ────────────────┐
-  │  Independent evaluation per component:               │
-  │  - Critical CVE / High Severity: 12-Hour Fast-Track   │
-  │  - Routine Features / Bugfixes: 24-Hour Baseline      │
-  │  - Manual Zero-Day Override: 0-Hour Immediate         │
-  └───────────────────────────────────────────────────────┘
+  Single-Fetch API Resolution (.github/scripts/update_lib.sh)
+   ├── Pi-hole : GitHub Releases API (+ Docker Hub fallback)
+   └── Unbound : GitHub Releases / Tags + /commits/{ref} (date & changelog)
          │
          ▼
-  Downgrade Guard (sort -V rejects older versions)
+  4-Layer Stable Filter + Highest Semver (sort -V) + Downgrade Guard
          │
          ▼
-  VERSION file updated → Git Tag & GitHub Release created → Triggers reusable build workflow
-         │
-         ▼
-  ┌─ Compatibility & Integration Testing Guard ──────────┐
-  │  1. Unit & syntax tests gate every build             │
-  │  2. Build native linux/amd64 + linux/arm64 in parallel│
-  │  3. Spin up built image natively on each architecture │
-  │  4. Run unbound-checkconf & verify Unbound version   │
-  │  5. Query Unbound (5335) & Pi-hole (53) + DNSSEC ad  │
-  └──────────────────────────────────────────────────────┘
-         │
-         ▼
-  Push arch digests → Multi-Arch Manifest published to GHCR (linux/amd64, linux/arm64)
+  Adaptive Cooling Check (12h Security / 24h Standard / 0h Override)
+   ├── Cooling ──▶ Update PENDING_RELEASES.md (Ready At UTC)
+   └── Ready   ──▶ Update VERSION, tag & GitHub Release ──▶ workflow_call
+                                                                 │
+                                                                 ▼
+                                              unit-tests (Python + Bash + sh -n)
+                                                                 │
+                                        ┌────────────────────────┴────────────────────────┐
+                                        ▼                                                 ▼
+                           build-arch (linux/amd64)                          build-arch (linux/arm64)
+                            runner: ubuntu-latest                             runner: ubuntu-24.04-arm
+                            1. Build image (no cache-to)                      1. Build image (no cache-to)
+                            2. Boot container & verify:                       2. Boot container & verify:
+                               - unbound-checkconf                               - unbound-checkconf
+                               - unbound -V == target                            - unbound -V == target
+                               - dig :5335 & :53 + DNSSEC ad                     - dig :5335 & :53 + DNSSEC ad
+                            3. Push digest + scoped GHA cache                 3. Push digest + scoped GHA cache
+                                        └────────────────────────┬────────────────────────┘
+                                                                 ▼
+                                               publish-manifest (imagetools create)
+                                                └── Multi-arch tags pushed to GHCR
 ```
 
 ### Tag Filtering Examples
 
 | Tag | Result | Reason |
 |---|---|---|
-| `2026.10.0` | ✅ Accepted | Pi-hole date-based release (`YYYY.MM.N`) |
+| `2026.11.0` | ✅ Accepted | Pi-hole date-based release (`YYYY.MM.N`) |
 | `v2.1.3` | ✅ Accepted | Standard semver |
-| `release-1.26.2` | ✅ Accepted | Unbound's official tag format (`release-X.Y.Z`) |
+| `release-1.26.2` | ✅ Accepted | Unbound official tag format (`release-X.Y.Z`) |
 | `v2.1.0-rc1` | ❌ Rejected | Blocklist: `rc` keyword |
-| `v2.1.0-hotfix` | ❌ Rejected | Allowlist: suffix not numeric |
+| `v2.1.0-hotfix` | ❌ Rejected | Allowlist: non-numeric suffix |
 | `nightly-20240601` | ❌ Rejected | Blocklist: `nightly` keyword |
 | `vTestTag` | ❌ Rejected | Allowlist: non-numeric content |
 
@@ -361,32 +423,27 @@ GitHub Actions (hourly cron: 0 * * * *)
 > **Complete Blocklist (Case-Insensitive)**:
 > `alpha`, `beta`, `canary`, `debug`, `dev`, `devel`, `development`, `edge`, `experimental`, `insiders`, `next`, `nightly`, `pre-`, `pre.`, `preview`, `rc`, `rh`, `snapshot`, `temp`, `test`, `tmp`, `unstable`
 
-### Infrastructure & Resilience
+### Workflows Summary
 
-| Component | Detail |
-|---|---|
-| **Update Frequency** | Hourly via GitHub Actions cron (`0 * * * *`) |
-| **API Authentication** | `GITHUB_TOKEN` (authenticated, 5,000 req/hr) |
-| **Multi-Source Resolution** | GitHub Releases (Pi-hole), GitHub Tags + Commit API (Unbound), Docker Hub Registry fallback |
-| **Upstream Scraper** | NLnetLabs publishes Git tags without Release objects; checker parses `/commits/{ref}` for accurate commit dates and CVE changelog extraction |
-| **Testing Harness** | Unit test suites in `environment/tests/` (Python + Bash sourcing `.github/scripts/update_lib.sh`) run automatically via `ci-tests.yml` and gate `docker-publish.yml` |
-| **Network Resilience** | 3 retries with exponential backoff on all API calls |
-| **Failure Mode** | Emits `::warning::` and exits cleanly — never fails red on transient errors |
-| **Multi-Arch** | Native parallel `linux/amd64` (`ubuntu-latest`) and `linux/arm64` (`ubuntu-24.04-arm`) compiled from source and merged via `imagetools` |
-| **Build Trigger** | Pushes to Git Tags matching `20*` or `v*`, manual dispatch, or reusable workflow call from `update-checker` |
-| **Layer Cache** | Scoped GitHub Actions cache (`type=gha,scope=build-<arch>`) per architecture |
-| **NTP Fallback Audit** | Weekly `ntp-verifier.yml` (Sunday 00:00 UTC) audits Anycast pools and UDP/123 liveness with zero-flap guard |
+| Workflow | Schedule / Trigger | Purpose |
+|---|---|---|
+| [`update-checker.yml`](.github/workflows/update-checker.yml) | Hourly (`0 * * * *`) + manual | Checks upstream Pi-hole & Unbound releases, enforces adaptive buffer, updates `VERSION`, and calls `docker-publish.yml` |
+| [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Tags (`20*`, `v*`), `workflow_call`, manual | Runs unit tests, parallel native `amd64` + `arm64` builds & live DNSSEC integration tests, merges manifests on GHCR |
+| [`ntp-verifier.yml`](.github/workflows/ntp-verifier.yml) | Weekly Sunday `00:00 UTC` + manual | Audits Anycast NTP IPs across multiple resolvers + UDP/123 SNTP probe with anti-flap & anti-duplicate guards |
+| [`ci-tests.yml`](.github/workflows/ci-tests.yml) | Push / PR to `master` | Fast regression check running Python, Bash (`update_lib.sh`), YAML, and shell syntax checks |
 
 ---
 
-## 🛠️ Local Deployment & Maintenance
+## 🧪 Contributing & Local Tests
 
-For Linux hosts, Raspberry Pis, or home server environments, an automated interactive setup and maintenance tool is provided in `local-deploy/install.sh`:
+Run all automated suites locally before opening a PR (see [`TEST_GUIDE.md`](TEST_GUIDE.md) and [`TEST_RESULTS.md`](TEST_RESULTS.md)):
 
-- **Interactive Management**: 17 built-in operations (fresh install, container updates, diagnostics, password changes, adlist/domain imports, DNSSEC tests, log streaming).
-- **Dual-Daemon Health Verification**: Verifies both internal Unbound recursive resolution (`127.0.0.1#5335`) and the Pi-hole DNS sinkhole (`127.0.0.1#53`).
-- **Automated Stale Image Pruning**: Automatically runs `docker image prune -f` after updates to reclaim storage on flash storage devices (SD cards, eMMC).
-- **Host Port 53 Stub Handler**: Automatically frees port 53 by managing the host `systemd-resolved` stub listener safely.
+```bash
+python3 environment/tests/test_container_config.py
+python3 environment/tests/test_security_eval.py
+bash environment/tests/test_security_eval.sh
+sh -n docker/custom-entrypoint.sh
+```
 
 ---
 
@@ -412,8 +469,8 @@ For Linux hosts, Raspberry Pis, or home server environments, an automated intera
 | Resource | Link |
 |---|---|
 | Container Images | [GHCR Packages](https://github.com/teeesss/pihole-unbound-container/pkgs/container/pihole-unbound-container) |
-| Build Logs | [Actions Tab](https://github.com/teeesss/pihole-unbound-container/actions) |
-| Original Base | [mpgirro/docker-pihole-unbound](https://github.com/mpgirro/docker-pihole-unbound) |
+| Build & Test Logs | [Actions Tab](https://github.com/teeesss/pihole-unbound-container/actions) |
+| Original Base Inspiration | [mpgirro/docker-pihole-unbound](https://github.com/mpgirro/docker-pihole-unbound) |
 
 ---
 
