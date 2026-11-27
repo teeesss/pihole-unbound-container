@@ -1,12 +1,12 @@
 # Test Guide
 
 ## Overview
-This repository uses automated unit and integration tests to validate version filtering, security severity detection, adaptive cooling buffers (12h vs 24h), and decoupled promotions.
+This repository uses automated unit, configuration, and integration tests to validate container hardening, entrypoint clock recovery, version filtering, security severity detection, adaptive cooling buffers (12h vs 24h), and decoupled promotions. All suites run automatically in GitHub Actions via `.github/workflows/ci-tests.yml` and gate `.github/workflows/docker-publish.yml`.
 
 ## Test Suites
 
 ### 1. Python Security & Promotion Test Suite
-Validates CVE identification, keyword scanning, threshold calculations, real-world CVE payloads (Unbound 1.26.2), and independent version promotion logic.
+Validates CVE identification, keyword scanning, threshold calculations, real-world CVE payloads (Unbound 1.26.2), decoupled version promotion logic, and parity execution of the Bash test suite.
 
 ```bash
 # Run with Python 3:
@@ -22,7 +22,7 @@ python environment/tests/test_container_config.py
 ```
 
 ### 3. Bash Workflow Logic Test Suite
-Validates the exact shell functions used in GitHub Actions (`.github/workflows/update-checker.yml`).
+Sources `.github/scripts/update_lib.sh` directly to validate the exact shell functions used in `.github/workflows/update-checker.yml` (CVE/keyword detection, downgrade guard, and 4-layer tag/release filters).
 
 ```bash
 # Run with Bash:

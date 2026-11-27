@@ -5,7 +5,10 @@ Tests CVE identification, security severity keyword detection, threshold calcula
 and decoupled version promotion.
 """
 
+import os
 import re
+import shutil
+import subprocess
 import unittest
 from datetime import datetime, timezone
 
@@ -13,14 +16,14 @@ from datetime import datetime, timezone
 
 SECURITY_PATTERN = re.compile(
     r"(?i)(CVE-[0-9]{4}-[0-9]+|"
-    r"\b(critical|high)[ -]severit|"
+    r"\b(critical|high)[\s-]severit|"
     r"severity:\s*(critical|high)|"
-    r"\brce\b|remote\s+code\s+execution|"
-    r"denial\s+of\s+service|\bDoS\b|"
-    r"dnssec\s+bypass|cache\s+poisoning|\bpoisoning\b|\bspoofing\b|"
-    r"buffer\s+overflow|memory\s+corruption|privilege\s+escalation|arbitrary\s+code|"
-    r"vulnerabilit(y|ies)|security\s+(patch|fix|update|advisory|issue)|"
-    r"zero-day|0-day)"
+    r"\brce\b|remote[\s-]+code[\s-]+execution|"
+    r"denial[\s-]+of[\s-]+service|\bDoS\b|"
+    r"dnssec[\s-]+bypass|cache[\s-]+poisoning|\bpoisoning\b|\bspoofing\b|"
+    r"buffer[\s-]+overflow|memory[\s-]+corruption|privilege[\s-]+escalation|arbitrary[\s-]+code|"
+    r"vulnerabilit(y|ies)|security[\s-]+(patch|fix|update|advisory|issue)|"
+    r"zero[ -]day|0[ -]day)"
 )
 
 CVE_PATTERN = re.compile(r"CVE-[0-9]{4}-[0-9]+", re.IGNORECASE)
@@ -144,6 +147,8 @@ class TestSecurityEvaluation(unittest.TestCase):
         """Verify high severity keywords trigger security release classification."""
         cases = [
             "Fixed remote code execution in DNS parser",
+            "Fixed remote-code-execution in DNS parser",
+            "Fixed remote\ncode execution in DNS parser",
             "High severity vulnerability in query handling",
             "Mitigate denial of service attack vectors",
             "Fix DNSSEC bypass under insecure parent delegation",
@@ -272,6 +277,19 @@ class TestSecurityEvaluation(unittest.TestCase):
         self.assertEqual(res3["target_pi"], "2026.10.0")
         self.assertEqual(res3["target_unbound"], "release-1.26.2")
         self.assertTrue(res3["pending"])
+
+    def test_bash_lib_suite_passes(self):
+        """Verify production .github/scripts/update_lib.sh passes bash unit tests."""
+        git_bash = r"C:\Program Files\Git\bin\bash.exe"
+        if os.name == "nt" and os.path.exists(git_bash):
+            bash = git_bash
+        else:
+            bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("No bash available on host")
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        res = subprocess.run([bash, "environment/tests/test_security_eval.sh"], cwd=project_root, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Bash suite failed:\n{res.stdout}\n{res.stderr}")
 
 
 if __name__ == "__main__":

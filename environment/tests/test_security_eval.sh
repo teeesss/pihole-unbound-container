@@ -1,6 +1,13 @@
 #!/bin/bash
-# Bash-level unit tests for update-checker security parsing & threshold logic
+# Bash-level unit tests for update-checker security parsing, downgrade guard, and tag filtering
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# Source the exact production library used by .github/workflows/update-checker.yml
+# shellcheck source=../../.github/scripts/update_lib.sh
+source "$PROJECT_ROOT/.github/scripts/update_lib.sh"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -18,53 +25,7 @@ assert_eq() {
   fi
 }
 
-# ── Functions under test ───────────────────────────────────────────────────
-
-is_security_release() {
-  local text="$1"
-  echo "$text" | grep -Eiq "CVE-[0-9]{4}-[0-9]+|\b(critical|high)[ -]severit|severity:\s*(critical|high)|\brce\b|remote[ -]code[ -]execution|denial[ -]of[ -]service|\bDoS\b|dnssec[ -]bypass|cache[ -]poisoning|\bpoisoning\b|\bspoofing\b|buffer[ -]overflow|memory[ -]corruption|privilege[ -]escalation|arbitrary[ -]code|vulnerabilit(y|ies)|security[ -](patch|fix|update|advisory|issue)|zero-day|0-day"
-}
-
-extract_security_reason() {
-  local text="$1"
-  local cve
-  cve=$(echo "$text" | grep -Eio "CVE-[0-9]{4}-[0-9]+" || true)
-  cve=$(echo "$cve" | sed -n '1p')
-  if [ -n "$cve" ]; then
-    echo "CVE detected: $(echo "$cve" | tr '[:lower:]' '[:upper:]')"
-    return
-  fi
-  local kw
-  kw=$(echo "$text" | grep -Eio "\b(critical|high)[ -]severit|\brce\b|remote[ -]code[ -]execution|denial[ -]of[ -]service|\bDoS\b|dnssec[ -]bypass|cache[ -]poisoning|\bpoisoning\b|\bspoofing\b|buffer[ -]overflow|memory[ -]corruption|privilege[ -]escalation|vulnerabilit[a-z]*|security[ -][a-z]+" || true)
-  kw=$(echo "$kw" | sed -n '1p')
-  if [ -n "$kw" ]; then
-    echo "Security indicator: $kw"
-    return
-  fi
-  echo "Security alert"
-}
-
-get_threshold_seconds() {
-  local text="$1"
-  local override_hours="${2:-0}"
-  local force_immediate="${3:-false}"
-
-  if [ "$force_immediate" = "true" ]; then
-    echo 0
-    return
-  fi
-  if [ "$override_hours" -gt 0 ] 2>/dev/null; then
-    echo $(( override_hours * 3600 ))
-    return
-  fi
-  if is_security_release "$text"; then
-    echo 43200 # 12 hours
-  else
-    echo 86400 # 24 hours
-  fi
-}
-
-echo "Running update-checker bash unit tests..."
+echo "Running update-checker bash unit tests (production update_lib.sh)..."
 
 # Test 1: CVE pattern detection
 if is_security_release "Fix CVE-2026-35501 island trust anchor bypass"; then
@@ -76,11 +37,24 @@ fi
 REASON=$(extract_security_reason "Fix CVE-2026-35501 island trust anchor bypass")
 assert_eq "CVE detected: CVE-2026-35501" "$REASON" "CVE extraction formatted correctly"
 
-# Test 2: High severity keywords
+# Test 2: High severity keywords (space, hyphen, and multi-line)
 if is_security_release "High severity memory corruption in resolver"; then
   assert_eq "0" "0" "High severity keyword identified"
 else
   assert_eq "0" "1" "High severity keyword identified"
+fi
+
+if is_security_release "Fix remote-code-execution bug"; then
+  assert_eq "0" "0" "Hyphenated remote-code-execution identified"
+else
+  assert_eq "0" "1" "Hyphenated remote-code-execution identified"
+fi
+
+MULTILINE_RCE=$(printf "Fix remote\ncode execution in parser")
+if is_security_release "$MULTILINE_RCE"; then
+  assert_eq "0" "0" "Multi-line wrapped remote code execution identified"
+else
+  assert_eq "0" "1" "Multi-line wrapped remote code execution identified"
 fi
 
 # Test 3: Standard clean release
@@ -112,6 +86,62 @@ else
 fi
 UNBOUND_THRESH=$(get_threshold_seconds "$UNBOUND_PAYLOAD" 0 false)
 assert_eq "43200" "$UNBOUND_THRESH" "Unbound 1.26.2 gets 12h threshold"
+
+# Test 6: Downgrade guard across prefixes & double-digit versions
+if is_downgrade "2026.10.0" "2026.9.0"; then
+  assert_eq "0" "0" "Downgrade detected: 2026.10.0 -> 2026.9.0"
+else
+  assert_eq "0" "1" "Downgrade detected: 2026.10.0 -> 2026.9.0"
+fi
+
+if is_downgrade "2026.9.0" "2026.10.0"; then
+  assert_eq "1" "0" "Upgrade allowed: 2026.9.0 -> 2026.10.0"
+else
+  assert_eq "1" "1" "Upgrade allowed: 2026.9.0 -> 2026.10.0"
+fi
+
+if is_downgrade "release-1.26.2" "release-1.26.10"; then
+  assert_eq "1" "0" "Upgrade allowed: release-1.26.2 -> release-1.26.10"
+else
+  assert_eq "1" "1" "Upgrade allowed: release-1.26.2 -> release-1.26.10"
+fi
+
+if is_downgrade "release-1.26.10" "release-1.26.2"; then
+  assert_eq "0" "0" "Downgrade detected: release-1.26.10 -> release-1.26.2"
+else
+  assert_eq "0" "1" "Downgrade detected: release-1.26.10 -> release-1.26.2"
+fi
+
+if is_downgrade "release-1.26.2" "1.26.2"; then
+  assert_eq "1" "0" "Equal version across prefix difference not treated as downgrade"
+else
+  assert_eq "1" "1" "Equal version across prefix difference not treated as downgrade"
+fi
+
+# Test 7: 4-layer tag/release filtering (requires jq)
+if command -v jq >/dev/null 2>&1; then
+  RELEASES_JSON='[
+    {"tag_name":"2025.12.1","prerelease":false,"draft":false},
+    {"tag_name":"2026.11.0-rc1","prerelease":false,"draft":false},
+    {"tag_name":"2026.11.0","prerelease":true,"draft":false},
+    {"tag_name":"2026.10.0","prerelease":false,"draft":false},
+    {"tag_name":"2026.9.0","prerelease":false,"draft":false}
+  ]'
+  BEST_REL=$(echo "$RELEASES_JSON" | filter_stable_releases_json)
+  assert_eq "2026.10.0" "$BEST_REL" "4-layer release filter selects highest stable (ignores backport .[0] and rc/prerelease)"
+
+  TAGS_JSON='[
+    {"name":"release-1.26.2_rc1"},
+    {"name":"release-1.26.1"},
+    {"name":"release-1.26.10"},
+    {"name":"release-1.26.2"},
+    {"name":"nightly-20261126"}
+  ]'
+  BEST_TAG=$(echo "$TAGS_JSON" | filter_stable_tags_json)
+  assert_eq "release-1.26.10" "$BEST_TAG" "4-layer tag filter picks highest semver release-1.26.10"
+else
+  echo "  [SKIP] jq not installed locally; skipping jq JSON filter assertions"
+fi
 
 echo "----------------------------------------"
 echo "Results: $PASS_COUNT passed, $FAIL_COUNT failed."

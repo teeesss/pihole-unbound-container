@@ -334,16 +334,15 @@ GitHub Actions (hourly cron: 0 * * * *)
          │
          ▼
   ┌─ Compatibility & Integration Testing Guard ──────────┐
-  │  1. Spin up built container image locally in runner  │
-  │  2. Run unbound-checkconf to verify configurations    │
-  │  3. Verify compiled Unbound version matches target   │
-  │  4. Query Unbound directly (port 5335) for recursion  │
-  │  5. Query Pi-hole (port 53) to verify end-to-end     │
-  │     recursive resolution via Unbound                 │
+  │  1. Unit & syntax tests gate every build             │
+  │  2. Build native linux/amd64 + linux/arm64 in parallel│
+  │  3. Spin up built image natively on each architecture │
+  │  4. Run unbound-checkconf & verify Unbound version   │
+  │  5. Query Unbound (5335) & Pi-hole (53) + DNSSEC ad  │
   └──────────────────────────────────────────────────────┘
          │
          ▼
-  Multi-Arch Image published to GHCR (linux/amd64, linux/arm64)
+  Push arch digests → Multi-Arch Manifest published to GHCR (linux/amd64, linux/arm64)
 ```
 
 ### Tag Filtering Examples
@@ -370,12 +369,13 @@ GitHub Actions (hourly cron: 0 * * * *)
 | **API Authentication** | `GITHUB_TOKEN` (authenticated, 5,000 req/hr) |
 | **Multi-Source Resolution** | GitHub Releases (Pi-hole), GitHub Tags + Commit API (Unbound), Docker Hub Registry fallback |
 | **Upstream Scraper** | NLnetLabs publishes Git tags without Release objects; checker parses `/commits/{ref}` for accurate commit dates and CVE changelog extraction |
-| **Testing Harness** | Unit test suites in `environment/tests/` (Python + Bash) validate CVE regex parsing, security classification, and threshold calculation |
+| **Testing Harness** | Unit test suites in `environment/tests/` (Python + Bash sourcing `.github/scripts/update_lib.sh`) run automatically via `ci-tests.yml` and gate `docker-publish.yml` |
 | **Network Resilience** | 3 retries with exponential backoff on all API calls |
 | **Failure Mode** | Emits `::warning::` and exits cleanly — never fails red on transient errors |
-| **Multi-Arch** | `linux/amd64`, `linux/arm64` compiled from source |
+| **Multi-Arch** | Native parallel `linux/amd64` (`ubuntu-latest`) and `linux/arm64` (`ubuntu-24.04-arm`) compiled from source and merged via `imagetools` |
 | **Build Trigger** | Pushes to Git Tags matching `20*` or `v*`, manual dispatch, or reusable workflow call from `update-checker` |
-| **Layer Cache** | GitHub Actions cache (`type=gha`) for fast multi-arch rebuilds |
+| **Layer Cache** | Scoped GitHub Actions cache (`type=gha,scope=build-<arch>`) per architecture |
+| **NTP Fallback Audit** | Weekly `ntp-verifier.yml` (Sunday 00:00 UTC) audits Anycast pools and UDP/123 liveness with zero-flap guard |
 
 ---
 
