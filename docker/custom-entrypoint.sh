@@ -119,11 +119,18 @@ if [ ! -s /var/lib/unbound/root.key ]; then
     chown unbound:unbound /var/lib/unbound/root.key 2>/dev/null || true
 fi
 
-# Fallback: Download root hints if missing or empty
+# Fallback: Download root hints atomically if missing or empty
 if [ ! -s /var/lib/unbound/root.hints ]; then
     echo "  [i] Downloading root hints..."
-    wget --timeout=15 --tries=3 -O /var/lib/unbound/root.hints https://www.internic.net/domain/named.root || true
-    chown unbound:unbound /var/lib/unbound/root.hints 2>/dev/null || true
+    if wget --timeout=15 --tries=3 -O /var/lib/unbound/root.hints.tmp https://www.internic.net/domain/named.root \
+        && [ -s /var/lib/unbound/root.hints.tmp ] \
+        && grep -q "ROOT-SERVERS.NET" /var/lib/unbound/root.hints.tmp; then
+        mv -f /var/lib/unbound/root.hints.tmp /var/lib/unbound/root.hints
+        chown unbound:unbound /var/lib/unbound/root.hints 2>/dev/null || true
+    else
+        rm -f /var/lib/unbound/root.hints.tmp
+        echo "  [!] WARNING: Failed to download valid root hints." >&2
+    fi
 fi
 
 # Pre-flight Unbound configuration check
