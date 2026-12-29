@@ -32,4 +32,4 @@
 - Tests and docs: `environment/tests/`, `README.md`, `TEST_GUIDE.md`, `TEST_RESULTS.md`
 - Gitignored: `local-deploy/docker-compose.yml`, `TASKS.md`, `PROJECT_STATUS.md`, `CLAUDE.md`, `GEMINI.md`, `knowledge.md`
 
-**Next step.** Check that `ci-tests.yml` is green on the pull request. Then merge and dispatch `docker-publish.yml` from `master` (T5 in `TASKS.md`); check that both architectures pass. The README already describes the new image, so publish soon after merging.
+**Next step.** Check that `ci-tests.yml` is green on the pull request. Start `docker-publish.yml` by hand on GitHub from `fix/reliability`: both architectures must pass and `publish-manifest` must be skipped. Then merge and dispatch `docker-publish.yml` from `master` (T5 in `TASKS.md`); check that both architectures pass. The README already describes the new image, so publish soon after merging.
