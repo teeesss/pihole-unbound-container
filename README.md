@@ -470,7 +470,7 @@ GitHub Actions (cron: 0 * * * *; real runs are hours apart)
 | [`update-checker.yml`](.github/workflows/update-checker.yml) | Scheduled hourly (`0 * * * *`) + manual. In practice runs are several hours apart (median about 7h in late 2026), which adds to the cooling windows | Checks upstream Pi-hole & Unbound releases, enforces adaptive buffer, updates `VERSION`, and calls `docker-publish.yml`. Also rebuilds the current version if its image is missing from GHCR |
 | [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Tags (`20*`, `v*`), `workflow_call`, manual | Runs unit tests, parallel native `amd64` + `arm64` builds & live DNSSEC integration tests, merges manifests on GHCR. Only `master` and tags can publish; a run from another branch builds, tests and uploads untagged images, but changes no public tag |
 | [`ntp-verifier.yml`](.github/workflows/ntp-verifier.yml) | Weekly Sunday `00:00 UTC` + manual | Checks the NTP IPs against the providers' DNS records across multiple resolvers, replaces any that are neither listed nor answering a UDP/123 probe, and avoids duplicates |
-| [`ci-tests.yml`](.github/workflows/ci-tests.yml) | PRs to `master`, and pushes that change `docker/`, `.github/`, `environment/tests/` or `README.md` | Fast regression check running Python, Bash (`update_lib.sh`), YAML, and shell syntax checks |
+| [`ci-tests.yml`](.github/workflows/ci-tests.yml) | PRs and pushes to `master` | Private data check, and a fast regression check running Python, Bash (`update_lib.sh`), YAML, and shell syntax checks |
 
 > [!NOTE]
 > A commit to `master` does not publish an image by itself. Changes under `docker/` ship with the next upstream release, or when `docker-publish.yml` is run manually.
@@ -479,16 +479,23 @@ GitHub Actions (cron: 0 * * * *; real runs are hours apart)
 
 ## 🧪 Contributing & Local Tests
 
-Run all automated suites locally before opening a PR (see [`TEST_GUIDE.md`](TEST_GUIDE.md) and [`TEST_RESULTS.md`](TEST_RESULTS.md)):
+Run all automated suites locally before opening a PR. The JSON filter tests need `jq` and are skipped without it:
 
 ```bash
 python3 environment/tests/test_container_config.py
 python3 environment/tests/test_security_eval.py
 python3 environment/tests/test_clock_sync.py
 python3 environment/tests/test_autoupdate_scripts.py
+python3 environment/tests/test_private_data_guard.py
 bash environment/tests/test_security_eval.sh
 sh -n docker/custom-entrypoint.sh
 sh -n docker/clock-sync.sh
+```
+
+Before your first commit, turn on the hooks that stop emails, LAN addresses, tokens and local-only files from being committed or pushed:
+
+```bash
+git config core.hooksPath .githooks
 ```
 
 `test_autoupdate_scripts.py` needs maintainer-only files that are not in the repository, so its tests are skipped on a normal clone.
@@ -499,8 +506,6 @@ Build the image locally. Pass both versions: `UNBOUND_VERSION` has no default an
 . ./VERSION
 docker build --build-arg PIHOLE_VERSION="$PIHOLE_VERSION" --build-arg UNBOUND_VERSION="$UNBOUND_VERSION" -t pihole-unbound:local docker
 ```
-
-Known defects, open questions and verification steps are in [`Review.md`](Review.md).
 
 ---
 

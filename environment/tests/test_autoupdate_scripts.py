@@ -41,8 +41,8 @@ class TestSendmail(unittest.TestCase):
     def test_parse_recipients(self):
         sm = load_sendmail_module()
         self.assertEqual(
-            sm.parse_recipients(" a@x.com , b@y.com ,, "),
-            ["a@x.com", "b@y.com"],
+            sm.parse_recipients(" a@example.com , b@example.com ,, "),
+            ["a@example.com", "b@example.com"],
         )
 
 
