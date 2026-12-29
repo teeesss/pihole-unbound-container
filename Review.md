@@ -2,7 +2,7 @@
 
 A brief for a second reviewer (LLM or person) doing an independent deep dive.
 
-- **Written:** 2026-12-29. It describes the branch `fix/reliability`, based on `master` at `fa0bc49`. The fixes in section 5 are **not in the published image**.
+- **Written:** 2026-12-29. It describes `master` at `03b254f`. The fixes in section 5 are **in the published image** since 2026-12-29.
 - **Defect history:** D1-D15 were found at `fa0bc49`, and D16 while fixing them. "Before" text describes that commit.
 - **Short starting point:** [`HANDOFF.md`](HANDOFF.md). **Backlog:** `TASKS.md` (see [Pending Items](#8-pending-items)).
 
@@ -80,7 +80,7 @@ Release pipeline:
 
 | When | Change | Why |
 |---|---|---|
-| 2026-12-29, `fix/reliability` | Fixes for D1-D5, D7, D8 and D10-D16 (section 5) | Defects found in the first review pass |
+| 2026-12-29, `03b254f` | Fixes for D1-D5, D7, D8 and D10-D16 (section 5) | Defects found in the first review pass |
 | 2026-12-28 `fa0bc49` | Root hints fallback downloads to a temp file, validates, then renames. Adds `test_autoupdate_scripts.py` | A partial download could leave a broken hints file. Never published; now replaced by a copy of the hints inside the image (D14) |
 | 2026-12-21 `87fa872` | Bot: Pi-hole 2026.12.0 + Unbound 1.26.3 | Upstream release |
 | 2026-12-10 `cf791f0` | Bot: Pi-hole 2026.11.0 + Unbound 1.26.3 | Upstream release |
@@ -127,7 +127,7 @@ Open questions, not confirmed defects.
 
 ## 5. Defects and Fixes
 
-"Fixed" means changed and tested on `fix/reliability`. None of it is published (D6).
+"Fixed" means changed, tested and in the published image.
 
 | # | Defect at `fa0bc49` | Severity | Status | Fix, and how it was tested |
 |---|---|---|---|---|
@@ -136,13 +136,13 @@ Open questions, not confirmed defects.
 | D3 | A clock wrong within the build year is not detected | High | Fixed | Compared with time servers on every start. 60 days back and 40 days ahead corrected in a VM. The published image left the same clock broken (100s) when Pi-hole's own NTP client could not help |
 | D4 | Recovery is never retried | Medium | Fixed | `guard` retries after 30s, doubling to 1h. Network enabled at 45s: clock corrected at 58s |
 | D5 | Unbound is not restarted if it dies | High | Fixed | `supervise_unbound`. Back about 3s after `kill -9`; crash loop waits 1, 2, 4, 8s; `docker stop` still exits 0 |
-| D6 | Changes on `master` do not reach users until the next release or a manual run | Medium | **Open** | A release decision for the maintainer |
+| D6 | Changes on `master` do not reach users until the next release or a manual run | Medium | **By design** | Run `docker-publish.yml` from `master` to publish. Done for these fixes on 2026-12-29 |
 | D7 | A promotion that fails after `VERSION` is pushed is never retried | Medium | Fixed, **not run on GitHub** | The checker rebuilds when the image tag is missing. The registry lookup returned 200 for a real tag and 404 for a false one |
 | D8 | `test_autoupdate_scripts.py` fails on a clean clone and is not in CI | Medium | Fixed | Skips when `local-deploy/` is absent (4 skipped in a clean copy); added to CI |
 | D9 | The "hourly" checker runs every 2.5-26.4h (median 6.8h) | Medium | **Accepted** | Cause assumed to be GitHub's scheduler. Accepted by the maintainer, no code |
 | D10 | A build without `UNBOUND_VERSION` hides the real error | Low | Fixed | Stops at once with a clear message |
-| D11 | A manual run from any branch can move `:latest`. Confirmed: branch run 45948921527 | Medium | Fixed, **not run on GitHub** | `publish-manifest` runs only for `master` and tags |
-| D12 | Image labels say `nightly` and name the commit before the version bump | Low | Fixed, **not run on GitHub** | Explicit version and revision labels |
+| D11 | A manual run from any branch can move `:latest`. Confirmed: branch run 45948921527 | Medium | Fixed | Branch run 52447240817 skipped the job. `publish-manifest` runs only for `master` and tags |
+| D12 | Image labels say `nightly` and name the commit before the version bump | Low | Fixed | Checked on the published image. Explicit version and revision labels |
 | D13 | The NTP verifier replaces addresses that still work | Low | Fixed | An address that answers NTP is kept. Script run in a temporary copy: `17.253.2.37` was missing from DNS and was kept; with the probe forced to fail it was replaced |
 | D14 | Missing root hints stop the container | Low | Fixed | Restored from a copy in the image. Tested with an empty `/var/lib/unbound` |
 | D15 | A failed release-date lookup restarts the cooling period | Low | Fixed, **not run on GitHub** | Reuses the date in `PENDING_RELEASES.md`; the function has unit tests |
@@ -193,8 +193,7 @@ Suites and commands are in [`TEST_GUIDE.md`](TEST_GUIDE.md), results in [`TEST_R
 
 ### Not tested
 
-- Any changed workflow on GitHub. `actionlint` and the local tests cover syntax and the shell functions only.
-- A **new** arm64 build. The changed scripts and config were tested on top of the published arm64 image, in an emulated VM.
+- The changed `update-checker.yml` and `ntp-verifier.yml` on GitHub.
 - A real Raspberry Pi.
 - Live runs of the maintainer's local deployment scripts.
 
@@ -206,10 +205,7 @@ The backlog is **`TASKS.md`**, under "Active". It is gitignored, so the link onl
 
 | Item | Defects | Priority | Waiting for |
 |---|---|---|---|
-| T5. Merge and publish the fixes | D6 | High | A manual workflow run on GitHub, then the merge |
-| T1. Strict healthcheck in the maintainer's live Compose file | D1 | High | T5 |
-| T6. Confirm the workflow changes on GitHub | D7, D11, D12, D15 | Medium | T5 |
-| T11. Local deployment leftovers | none | Low | Maintainer's decision |
+| T6. Confirm the update checker on GitHub | D7, D15 | Medium | Its next scheduled run |
 
 ---
 

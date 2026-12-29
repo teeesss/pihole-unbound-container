@@ -179,7 +179,7 @@ docker exec pihole dig @127.0.0.1 ads.google.com +short
 | `FTLCONF_misc_dnsmasq_lines` | `edns-packet-max=1232` *(baked in image)* | Matches Pi-hole EDNS packet cap to Unbound's `1232` byte cap. Overriding replaces the entire list, so keep `edns-packet-max=1232` if customized |
 | `FTLCONF_ntp_ipv4_active` / `ipv6` | `'false'` (recommended) | Disables Pi-hole's built-in NTP server when host runs `systemd-timesyncd` or `chrony` |
 | `AUTO_TIME_SYNC` | `'true'` | Enables/disables the clock check and recovery (`false` or `0` opts out) |
-| `CUSTOM_NTP_IPS` | unset (e.g. `'192.168.1.1 10.0.0.5'`) | Space- or comma-separated private/LAN NTP IPs tried first during cold-boot recovery |
+| `CUSTOM_NTP_IPS` | unset (e.g. `'192.168.1.1 10.0.0.5'`) | Space- or comma-separated private/LAN NTP IPs for the clock check. Their answer wins over the public servers. Set this to your router's address if it is your time server |
 | `PIHOLE_UID` / `PIHOLE_GID` | image default | Optional host UID/GID mapping for `./etc-pihole` volume ownership |
 
 ### Pre-Tuned Unbound Defaults (`unbound-pihole.conf`)
@@ -222,8 +222,8 @@ When this happens, DNS breaks permanently until manual intervention:
 2. **In the background**: The clock is then compared with the time servers on every start, without delaying DNS. If no server answers, it tries again after 30 seconds, then at doubling intervals of up to an hour, until one check succeeds. An error of more than one hour is corrected and Unbound is restarted.
 3. **NTP First**: All servers are asked at once over UDP/123 with `busybox ntpd`, for 5 seconds at most:
    - `CUSTOM_NTP_IPS` (if set, space- or comma-separated)
-   - Local default gateway IP (`ip route` `default via ...`)
-   - Built-in Tier-1 Anycast NTP servers from [`docker/ntp-servers.conf`](docker/ntp-servers.conf):
+   - The container's default gateway. With `network_mode: host` this is your router. In bridge mode it is the Docker host, so add your router to `CUSTOM_NTP_IPS` if you want it asked
+   - Built-in public NTP servers from [`docker/ntp-servers.conf`](docker/ntp-servers.conf):
      - **Cloudflare**: `162.159.200.1`, `162.159.200.123` (`time.cloudflare.com`)
      - **Google**: `216.239.35.0`, `216.239.35.4` (`time.google.com`)
      - **NIST (US Gov Atomic Clock)**: `129.6.15.28`, `132.163.96.1` (`time.nist.gov`)
@@ -232,6 +232,18 @@ When this happens, DNS breaks permanently until manual intervention:
 4. **HTTP `Date` Fallback**: If NTP gives no usable answer, the same addresses are asked for an HTTP `Date` header on port 80.
 5. **Which Answer Is Trusted**: A `CUSTOM_NTP_IPS` server wins. Otherwise the time that most servers agree on is used. A clock that looks possible is only changed if at least two servers agree. Times before the image build date are ignored.
 6. **Weekly Upstream Audit**: `.github/workflows/ntp-verifier.yml` checks the 10 provider IPs weekly and replaces any that are neither in the provider's DNS records nor answering NTP. The file is the authoritative list; the addresses shown here can lag behind it.
+
+#### Which Settings Do I Need?
+
+| Your setup | What to set |
+|---|---|
+| Normal internet access | Nothing extra; keep `cap_add: [SYS_TIME]` from the Quick Start |
+| Outside NTP is blocked, but your router or a LAN server provides time | `CUSTOM_NTP_IPS` with that server's IP |
+| The host keeps its own time and the container must not change it | `AUTO_TIME_SYNC: 'false'`, and remove `SYS_TIME` |
+| No time server can be reached at all | Fit a battery-backed clock (RTC) or set the time by hand; the container cannot work out the time by itself |
+| Pi-hole installed directly on a Raspberry Pi, without Docker | The [bare-metal config below](#bonus-fix-for-bare-metal-non-container-raspberry-pi-hosts) |
+
+If no time server answers, the container still starts and keeps retrying. DNS works if the host clock is right; if it is badly wrong, DNSSEC-signed domains fail with `SERVFAIL` until the clock is corrected.
 
 #### Limits of Clock Recovery
 
@@ -259,12 +271,12 @@ By default each container start sends NTP queries to the addresses listed above,
 
 ### Bonus: Fix for Bare-Metal (Non-Container) Raspberry Pi Hosts
 
-If you also run bare-metal Pi-hole or standard Raspberry Pi OS hosts without Docker, drop this config on the host so `systemd-timesyncd` always has DNS-free Anycast fallbacks:
+If you also run bare-metal Pi-hole or standard Raspberry Pi OS hosts without Docker, drop this config on the host so `systemd-timesyncd` always has fallback servers that do not need DNS:
 
 ```bash
 sudo mkdir -p /etc/systemd/timesyncd.conf.d && sudo tee /etc/systemd/timesyncd.conf.d/fallback-raw-ips.conf << 'EOF'
 [Time]
-# Multi-Vendor Tier-1 Anycast NTP Fallback (DNS-free cold-boot time recovery)
+# Multi-vendor NTP fallback by IP (DNS-free cold-boot time recovery)
 # Cloudflare (time.cloudflare.com): 162.159.200.1 162.159.200.123
 # Google (time.google.com):         216.239.35.0 216.239.35.4
 # NIST Atomic Clock (time.nist.gov): 129.6.15.28 132.163.96.1
@@ -378,7 +390,7 @@ docker compose up -d --force-recreate
 | No `ad` flag on `dig +dnssec` | DNSSEC disabled in Pi-hole (queries on port 53), or querying an unsigned domain | Ensure `FTLCONF_dns_dnssec: 'true'` and test against `sigok.verteiltesysteme.net` or `cloudflare.com` |
 | Dashboard unreachable on port 80 | Port 80 conflict on host | FTL falls back to `:8080` (`http://<IP>:8080/admin`), or map `"8080:80/tcp"` in Compose |
 | Password rejected after v6 upgrade | Legacy `WEBPASSWORD` variable | Switch to `FTLCONF_webserver_api_password` and recreate container |
-| `unhealthy` container status | One of the two daemons did not return an address to the internal `dig` check | Check the clock and `docker logs pihole` first, then restart with `docker restart pihole`; Docker does not do this by itself. Inspect health output: `docker inspect --format='{{json .State.Health}}' pihole` and check `docker logs pihole` |
+| `unhealthy` container status | One of the two daemons did not return an address to the internal `dig` check | Check the clock and `docker logs pihole` first, then restart with `docker restart pihole`; Docker does not do this by itself. Inspect health output: `docker inspect --format='{{json .State.Health}}' pihole` |
 
 ---
 
@@ -400,7 +412,7 @@ This repository runs an autonomous GitHub Actions pipeline with decoupled releas
 ### Pipeline Flow
 
 ```
-GitHub Actions (cron: 0 * * * *)
+GitHub Actions (cron: 0 * * * *; real runs are hours apart)
          │
          ▼
   Single-Fetch API Resolution (.github/scripts/update_lib.sh)
@@ -427,10 +439,11 @@ GitHub Actions (cron: 0 * * * *)
                                - unbound-checkconf                               - unbound-checkconf
                                - unbound -V == target                            - unbound -V == target
                                - dig :5335 & :53 + DNSSEC ad                     - dig :5335 & :53 + DNSSEC ad
+                               - Unbound restarts if killed                      - Unbound restarts if killed
                             3. Push digest + scoped GHA cache                 3. Push digest + scoped GHA cache
                                         └────────────────────────┬────────────────────────┘
                                                                  ▼
-                                               publish-manifest (imagetools create)
+                                               publish-manifest (master and tags only)
                                                 └── Multi-arch tags pushed to GHCR
 ```
 
@@ -455,7 +468,7 @@ GitHub Actions (cron: 0 * * * *)
 | Workflow | Schedule / Trigger | Purpose |
 |---|---|---|
 | [`update-checker.yml`](.github/workflows/update-checker.yml) | Scheduled hourly (`0 * * * *`) + manual. In practice runs are several hours apart (median about 7h in late 2026), which adds to the cooling windows | Checks upstream Pi-hole & Unbound releases, enforces adaptive buffer, updates `VERSION`, and calls `docker-publish.yml`. Also rebuilds the current version if its image is missing from GHCR |
-| [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Tags (`20*`, `v*`), `workflow_call`, manual | Runs unit tests, parallel native `amd64` + `arm64` builds & live DNSSEC integration tests, merges manifests on GHCR. Only `master` and tags can publish; a run from another branch builds and tests only |
+| [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Tags (`20*`, `v*`), `workflow_call`, manual | Runs unit tests, parallel native `amd64` + `arm64` builds & live DNSSEC integration tests, merges manifests on GHCR. Only `master` and tags can publish; a run from another branch builds, tests and uploads untagged images, but changes no public tag |
 | [`ntp-verifier.yml`](.github/workflows/ntp-verifier.yml) | Weekly Sunday `00:00 UTC` + manual | Checks the NTP IPs against the providers' DNS records across multiple resolvers, replaces any that are neither listed nor answering a UDP/123 probe, and avoids duplicates |
 | [`ci-tests.yml`](.github/workflows/ci-tests.yml) | PRs to `master`, and pushes that change `docker/`, `.github/`, `environment/tests/` or `README.md` | Fast regression check running Python, Bash (`update_lib.sh`), YAML, and shell syntax checks |
 
@@ -471,13 +484,16 @@ Run all automated suites locally before opening a PR (see [`TEST_GUIDE.md`](TEST
 ```bash
 python3 environment/tests/test_container_config.py
 python3 environment/tests/test_security_eval.py
+python3 environment/tests/test_clock_sync.py
+python3 environment/tests/test_autoupdate_scripts.py
 bash environment/tests/test_security_eval.sh
 sh -n docker/custom-entrypoint.sh
+sh -n docker/clock-sync.sh
 ```
 
-`environment/tests/test_autoupdate_scripts.py` is not in this list: it needs maintainer-only files that are not in the repository, so it fails on a normal clone.
+`test_autoupdate_scripts.py` needs maintainer-only files that are not in the repository, so its tests are skipped on a normal clone.
 
-Build the image locally. Pass both versions, because the default `UNBOUND_VERSION` does not exist upstream and the build fails without it:
+Build the image locally. Pass both versions: `UNBOUND_VERSION` has no default and the build stops without it, and `PIHOLE_VERSION` otherwise defaults to `latest`:
 
 ```bash
 . ./VERSION
