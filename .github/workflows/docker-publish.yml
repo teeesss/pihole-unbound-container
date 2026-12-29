@@ -30,8 +30,12 @@ jobs:
         run: |
           python3 environment/tests/test_container_config.py
           python3 environment/tests/test_security_eval.py
+          python3 environment/tests/test_clock_sync.py
+          python3 environment/tests/test_autoupdate_scripts.py
           bash environment/tests/test_security_eval.sh
           sh -n docker/custom-entrypoint.sh
+          sh -n docker/clock-sync.sh
+          shellcheck -s dash docker/custom-entrypoint.sh docker/clock-sync.sh
 
   build-arch:
     needs: unit-tests
@@ -64,6 +68,8 @@ jobs:
           echo "PIHOLE_VERSION=$PI_VER" >> $GITHUB_OUTPUT
           echo "UNBOUND_VERSION=$UNBOUND_VER" >> $GITHUB_OUTPUT
           echo "UNBOUND_VERSION_CLEAN=$UNBOUND_VER_CLEAN" >> $GITHUB_OUTPUT
+          # github.sha is the commit before the version bump when update-checker calls this
+          echo "REVISION=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -80,6 +86,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.get_version.outputs.PIHOLE_VERSION }}-${{ steps.get_version.outputs.UNBOUND_VERSION_CLEAN }}
+            org.opencontainers.image.revision=${{ steps.get_version.outputs.REVISION }}
 
       - name: Build Local Test Image
         uses: docker/build-push-action@v5
@@ -103,7 +112,7 @@ jobs:
 
           echo "Waiting for Pi-hole and Unbound (${{ matrix.platform }}) to start..."
           success=false
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if docker exec pihole-test unbound-checkconf /etc/unbound/unbound.conf && \
                docker exec pihole-test unbound -V | grep -qF "Version ${{ steps.get_version.outputs.UNBOUND_VERSION_CLEAN }}" && \
                docker exec pihole-test dig @127.0.0.1 -p 5335 google.com +short | grep -qE '^[0-9]+\.' && \
@@ -115,6 +124,20 @@ jobs:
             fi
             sleep 3
           done
+
+          if [ "$success" = "true" ]; then
+            echo "Checking that Unbound is restarted after it stops..."
+            success=false
+            docker exec pihole-test killall unbound
+            sleep 5
+            for _ in $(seq 1 10); do
+              if docker exec pihole-test dig @127.0.0.1 -p 5335 example.com +short +time=2 +tries=1 | grep -qE '^[0-9]+\.'; then
+                success=true
+                break
+              fi
+              sleep 2
+            done
+          fi
 
           if [ "$success" = "false" ]; then
             echo "Container logs on failure:"
@@ -160,6 +183,8 @@ jobs:
 
   publish-manifest:
     needs: build-arch
+    # A manual run on any other branch only builds and tests; it must not move :latest
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -143,6 +143,32 @@ else
   echo "  [SKIP] jq not installed locally; skipping jq JSON filter assertions"
 fi
 
+# Release date fallback from the pending table
+PENDING_FILE=$(mktemp)
+cat > "$PENDING_FILE" <<'EOT'
+| Component | Target Version | Upstream Released | Ready At (UTC) | Policy / Buffer | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Pi-hole | `2026.12.0` | 2026-12-10T08:00:00Z | 2026-12-11 08:00 UTC | Standard Release (24h) | ⏳ Cooling |
+EOT
+assert_eq "2026-12-10T08:00:00Z" "$(pending_release_date "$PENDING_FILE" Pi-hole 2026.12.0)" "Pending date is reused for the same version"
+assert_eq "" "$(pending_release_date "$PENDING_FILE" Pi-hole 2026.12.1)" "Pending date is not reused for another version"
+assert_eq "" "$(pending_release_date "$PENDING_FILE" Unbound 2026.12.0)" "Pending date is not reused for another component"
+rm -f "$PENDING_FILE"
+assert_eq "" "$(pending_release_date "$PENDING_FILE" Pi-hole 2026.12.0)" "Missing pending file gives no date"
+
+# Image tag and registry status
+VERSION_TMP=$(mktemp)
+printf 'PIHOLE_VERSION=2026.12.0\nUNBOUND_VERSION=release-1.26.3\n' > "$VERSION_TMP"
+assert_eq "2026.12.0-1.26.3" "$(image_tag_from_version_file "$VERSION_TMP")" "Image tag is built from the VERSION file"
+rm -f "$VERSION_TMP"
+if command -v jq >/dev/null 2>&1; then
+  curl() { case "$*" in *token*) echo '{"token":"t"}' ;; *) printf 404 ;; esac; }
+  assert_eq "404" "$(ghcr_manifest_status Owner/Repo 1.0)" "Unpublished tag reports 404"
+  curl() { return 22; }
+  assert_eq "000" "$(ghcr_manifest_status Owner/Repo 1.0)" "Registry failure is not reported as a missing image"
+  unset -f curl
+fi
+
 echo "----------------------------------------"
 echo "Results: $PASS_COUNT passed, $FAIL_COUNT failed."
 [ "$FAIL_COUNT" -eq 0 ] || exit 1

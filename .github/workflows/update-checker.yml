@@ -31,6 +31,7 @@ jobs:
       pull-requests: write # some versions/configurations of GitHub CLI need PR permissions for release creation
     outputs:
       updated: ${{ steps.update_file.outputs.updated }}
+      rebuild: ${{ steps.registry.outputs.rebuild }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -98,8 +99,10 @@ jobs:
             fi
           fi
           if [ -z "$PI_DATE" ]; then
-            echo "::warning::Could not resolve Pi-hole upstream release timestamp; defaulting to current UTC time."
-            PI_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            # Keep the date from the first sighting, so failed lookups do not restart the buffer
+            PI_DATE=$(pending_release_date PENDING_RELEASES.md "Pi-hole" "$PI_VERSION")
+            [ -n "$PI_DATE" ] || PI_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            echo "::warning::Could not resolve Pi-hole upstream release timestamp; using $PI_DATE."
           fi
           PI_TEXT="${PI_NAME} ${PI_BODY}"
 
@@ -134,8 +137,10 @@ jobs:
             fi
           fi
           if [ -z "$UNBOUND_DATE" ]; then
-            echo "::warning::Could not resolve Unbound upstream release timestamp; defaulting to current UTC time."
-            UNBOUND_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            # Keep the date from the first sighting, so failed lookups do not restart the buffer
+            UNBOUND_DATE=$(pending_release_date PENDING_RELEASES.md "Unbound" "$UNBOUND_VERSION")
+            [ -n "$UNBOUND_DATE" ] || UNBOUND_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            echo "::warning::Could not resolve Unbound upstream release timestamp; using $UNBOUND_DATE."
           fi
           UNBOUND_TEXT="${UNBOUND_MSG} ${UNBOUND_BODY}"
 
@@ -327,9 +332,26 @@ jobs:
             echo "updated=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # VERSION is committed before the build, so a failed build would otherwise
+      # never be retried.
+      - name: Check That the Current Version Was Published
+        id: registry
+        if: steps.update_file.outputs.updated != 'true'
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/update_lib.sh
+          source .github/scripts/update_lib.sh
+          TAG=$(image_tag_from_version_file VERSION)
+          STATUS=$(ghcr_manifest_status "$GITHUB_REPOSITORY" "$TAG")
+          echo "ghcr.io manifest for $TAG: HTTP $STATUS"
+          if [ "$STATUS" = "404" ]; then
+            echo "::warning::Image $TAG was never published; building it again."
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-publish:
     needs: check-versions
-    if: needs.check-versions.outputs.updated == 'true'
+    if: needs.check-versions.outputs.updated == 'true' || needs.check-versions.outputs.rebuild == 'true'
     uses: ./.github/workflows/docker-publish.yml
     permissions:
       contents: read

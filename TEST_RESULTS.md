@@ -1,6 +1,66 @@
 # Test Results
 
-## Latest Run: 2026-11-26 (All Passed - 100%)
+## Latest Run: 2026-12-29 (`fix/reliability`, on top of `fa0bc49`)
+
+Linux amd64 host; clock tests in disposable VMs. Defect numbers refer to [`Review.md`](Review.md).
+
+| Check | Result | Status |
+| :--- | :--- | :--- |
+| `test_container_config.py` | 40 of 40, also in a clean copy | ✅ PASS |
+| `test_clock_sync.py` | 12 of 12, also in a clean copy | ✅ PASS |
+| `test_security_eval.py` | 7 of 7, also in a clean copy | ✅ PASS |
+| `test_security_eval.sh` | 26 passed, 0 failed, also in a clean copy | ✅ PASS |
+| `test_autoupdate_scripts.py` | 4 of 4; 4 skipped in a clean copy (D8) | ✅ PASS |
+| `sh -n` and `shellcheck -s dash`, both container scripts | No findings | ✅ PASS |
+| `actionlint`, all workflows | Style and info notes only | ✅ PASS |
+| Healthcheck while DNS returns `SERVFAIL` (D1) | Fails as it should | ✅ PASS |
+| Unbound killed (D5) | Back in about 3s | ✅ PASS |
+| Startup when clock recovery cannot succeed (D2) | 9s delay (was 14 min 12 s) | ✅ PASS |
+| Empty `/var/lib/unbound` (D14) | Starts | ✅ PASS |
+| README `cap_drop: ALL` set (D16), `network_mode: host`, rollback to `2026.11.0-1.26.3` | Work | ✅ PASS |
+| `ntp-verifier.yml` script in a temporary copy (D13) | Keeps an unlisted address that answers; replaces it when the probe fails | ✅ PASS |
+| Maintainer's whitelist scripts, Bash and PowerShell tests | All pass | ✅ PASS |
+
+Time from container start to working DNS or a corrected clock, with `SYS_TIME`:
+
+| VM clock | amd64, NTP | amd64, HTTP only | arm64 (emulated), NTP |
+| :--- | :--- | :--- | :--- |
+| Correct | not timed | not timed | 8s |
+| 1970 | 8s | 12s | 13s |
+| 60 days back | 8s | not tested | 12s |
+| 60 days back, image built 120 days ago | 11s | 15s | not tested |
+| 40 days ahead | 10s | not tested | not tested |
+| Network appears after 45s (D4) | 58s | not tested | not tested |
+
+arm64 used the published image with the changed scripts and config copied in; it also passed the DNSSEC, kill and stop checks.
+
+Not tested: the changed workflows on GitHub, a new arm64 build, and a real Raspberry Pi.
+
+---
+
+## Previous Run: 2026-12-29 (commit `fa0bc49`)
+
+Run on Linux amd64 with `jq` available. Defect numbers refer to [`Review.md`](Review.md).
+
+| Check | Result | Status |
+| :--- | :--- | :--- |
+| `environment/tests/test_container_config.py` | 35 of 35 passed, also in a clean clone | ✅ PASS |
+| `environment/tests/test_security_eval.py` | 7 of 7 passed, also in a clean clone | ✅ PASS |
+| `environment/tests/test_security_eval.sh` | 19 passed, 0 failed | ✅ PASS |
+| `sh -n docker/custom-entrypoint.sh` | exit 0 | ✅ PASS |
+| `environment/tests/test_autoupdate_scripts.py`, maintainer's working copy | 4 of 4 passed | ✅ PASS |
+| `environment/tests/test_autoupdate_scripts.py`, clean clone | 2 failures, 2 errors (files missing, D8) | ❌ FAIL |
+| Image built from `master` (Pi-hole 2026.12.0, Unbound 1.26.3) | Builds, resolves, `ad` flag set; root hints fallback works | ✅ PASS |
+| Published `:latest` | Healthy, resolves, rejects a broken DNSSEC domain | ✅ PASS |
+| Healthcheck while DNS returns `SERVFAIL` | Reports `healthy` (D1) | ❌ FAIL |
+| Unbound killed in a running container | Not restarted, DNS stops (D5) | ❌ FAIL |
+| Startup when clock recovery cannot succeed | DNS started after 14 min 12 s (D2) | ❌ FAIL |
+
+Not tested: successful clock recovery, the arm64 image outside CI, and the PowerShell scripts.
+
+---
+
+## Previous Run: 2026-11-26 (All Passed)
 
 ### Summary
 | Test Suite | Total Tests | Passed | Failed | Skipped | Status |
