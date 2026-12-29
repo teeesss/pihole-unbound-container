@@ -98,3 +98,33 @@ get_threshold_seconds() {
     echo 86400 # 24 hours
   fi
 }
+
+# Print the "Upstream Released" date recorded for component $2 at version $3 in
+# the pending releases table $1, or nothing if there is no such row
+pending_release_date() {
+  local file="$1" component="$2" version="$3"
+  [ -f "$file" ] || return 0
+  awk -F' *[|] *' -v c="$component" -v v="\`$version\`" \
+    '$2 == c && $3 == v && $4 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { print $4; exit }' "$file"
+}
+
+# Print the image tag for the versions in file $1, e.g. 2026.12.0-1.26.3
+image_tag_from_version_file() {
+  local pi unbound
+  pi=$(sed -n 's/^PIHOLE_VERSION=//p' "$1")
+  unbound=$(sed -n 's/^UNBOUND_VERSION=//p' "$1")
+  echo "${pi}-$(strip_version_prefix "$unbound")"
+}
+
+# Print the HTTP status of the ghcr.io manifest for public image $1 at tag $2:
+# 200 if it is published, 404 if not, anything else if that is unknown
+ghcr_manifest_status() {
+  local repo="${1,,}" tag="$2" token
+  token=$(curl -sf --max-time 30 --retry 3 "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token // ""') || token=""
+  [ -n "$token" ] || { echo 000; return 0; }
+  curl -sI --max-time 30 --retry 3 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+    "https://ghcr.io/v2/${repo}/manifests/${tag}" || true
+  echo
+}
