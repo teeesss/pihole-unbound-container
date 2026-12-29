@@ -31,5 +31,9 @@ jobs:
         run: |
           python3 environment/tests/test_container_config.py
           python3 environment/tests/test_security_eval.py
+          python3 environment/tests/test_clock_sync.py
+          python3 environment/tests/test_autoupdate_scripts.py
           bash environment/tests/test_security_eval.sh
           sh -n docker/custom-entrypoint.sh
+          sh -n docker/clock-sync.sh
+          shellcheck -s dash docker/custom-entrypoint.sh docker/clock-sync.sh

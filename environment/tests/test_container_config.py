@@ -14,6 +14,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 DOCKERFILE_PATH = os.path.join(PROJECT_ROOT, "docker", "Dockerfile")
 UNBOUND_CONF_PATH = os.path.join(PROJECT_ROOT, "docker", "unbound-pihole.conf")
 ENTRYPOINT_PATH = os.path.join(PROJECT_ROOT, "docker", "custom-entrypoint.sh")
+CLOCK_SYNC_PATH = os.path.join(PROJECT_ROOT, "docker", "clock-sync.sh")
 WORKFLOW_PUBLISH_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "docker-publish.yml")
 WORKFLOW_CHECKER_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "update-checker.yml")
 WORKFLOW_NTP_PATH = os.path.join(PROJECT_ROOT, ".github", "workflows", "ntp-verifier.yml")
@@ -145,7 +146,7 @@ class TestCustomEntrypoint(unittest.TestCase):
         self.assertNotIn("ps -p", self.content)
 
     def test_shell_syntax_valid(self):
-        """Verify custom-entrypoint.sh passes shell syntax check when sh/bash is available."""
+        """Verify the container scripts pass shell syntax check when sh/bash is available."""
         git_bash = r"C:\Program Files\Git\bin\bash.exe"
         if os.name == "nt" and os.path.exists(git_bash):
             bash = git_bash
@@ -153,8 +154,30 @@ class TestCustomEntrypoint(unittest.TestCase):
             bash = shutil.which("bash")
         if not bash:
             self.skipTest("No POSIX shell available on host")
-        res = subprocess.run([bash, "-n", "docker/custom-entrypoint.sh"], cwd=PROJECT_ROOT, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, f"Syntax error in custom-entrypoint.sh: {res.stderr}")
+        for script in ("docker/custom-entrypoint.sh", "docker/clock-sync.sh"):
+            res = subprocess.run([bash, "-n", script], cwd=PROJECT_ROOT, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+
+
+class TestSupervisionAndHealthcheck(unittest.TestCase):
+    def test_unbound_is_supervised(self):
+        with open(ENTRYPOINT_PATH, "r", encoding="utf-8") as f:
+            entrypoint = f.read()
+        supervise = entrypoint.find("supervise_unbound &")
+        self.assertGreater(supervise, 0)
+        self.assertGreater(entrypoint.find("exec /usr/bin/start.sh"), supervise)
+
+    def test_healthcheck_requires_an_address_from_both_daemons(self):
+        """dig +short exits 0 on SERVFAIL, so its exit code alone proves nothing."""
+        with open(DOCKERFILE_PATH, "r", encoding="utf-8") as f:
+            health = f.read().split("HEALTHCHECK", 1)[1].split("ENTRYPOINT", 1)[0]
+        self.assertIn("-p 5335", health)
+        self.assertEqual(health.count("grep -qE '^[0-9]+[.]'"), 2)
+
+    def test_root_hints_restored_from_image(self):
+        with open(ENTRYPOINT_PATH, "r", encoding="utf-8") as f:
+            entrypoint = f.read()
+        self.assertIn("cp /usr/share/unbound/root.hints /var/lib/unbound/root.hints", entrypoint)
 
 
 class TestPublishWorkflow(unittest.TestCase):
@@ -243,7 +266,7 @@ class TestNtpServersConfig(unittest.TestCase):
 
 
 class TestClockResuscitation(unittest.TestCase):
-    """Validate entrypoint time recovery and build year guards."""
+    """Validate how clock recovery is wired. test_clock_sync.py covers its behaviour."""
 
     @classmethod
     def setUpClass(cls):
@@ -251,34 +274,32 @@ class TestClockResuscitation(unittest.TestCase):
             cls.entrypoint = f.read()
         with open(DOCKERFILE_PATH, "r", encoding="utf-8") as f:
             cls.dockerfile = f.read()
+        with open(CLOCK_SYNC_PATH, "r", encoding="utf-8") as f:
+            cls.clock_sync = f.read()
 
-    def test_dynamic_build_year_generated(self):
-        """Verify Dockerfile generates /etc/build_year at image build time."""
-        self.assertIn("/etc/build_year", self.dockerfile)
+    def test_build_epoch_generated_and_used(self):
+        """The image build time is the floor for a plausible clock."""
+        self.assertIn("date -u +%s > /etc/build_epoch", self.dockerfile)
+        self.assertIn("/etc/build_epoch", self.clock_sync)
 
-    def test_entrypoint_uses_build_year(self):
-        """Verify custom-entrypoint.sh compares current and recovered year against /etc/build_year."""
-        self.assertIn("/etc/build_year", self.entrypoint)
+    def test_clock_sync_installed_and_started(self):
+        """The guard runs beside Pi-hole and can be turned off."""
+        self.assertIn("COPY clock-sync.sh /usr/local/bin/clock-sync.sh", self.dockerfile)
         self.assertIn("AUTO_TIME_SYNC", self.entrypoint)
-        self.assertIn('"$new_year" -ge "$build_year"', self.entrypoint)
+        guard = self.entrypoint.find("clock-sync.sh guard &")
+        self.assertGreater(guard, 0)
+        self.assertGreater(self.entrypoint.find("exec /usr/bin/start.sh"), guard)
 
-    def test_entrypoint_checks_local_router_gateway(self):
-        """Verify entrypoint safely extracts default via gateway router before WAN."""
-        self.assertIn("ip route", self.entrypoint)
-        self.assertIn("/^default via /", self.entrypoint)
+    def test_checks_local_router_gateway(self):
+        """Verify the default gateway is extracted safely."""
+        self.assertIn("ip route", self.clock_sync)
+        self.assertIn("/^default via /", self.clock_sync)
 
     def test_ntp_timeout_and_http_guards(self):
         """Verify NTP probe is bounded by timeout and HTTP probe avoids HTTPS redirect loops and CRs."""
-        self.assertIn("timeout 5 busybox ntpd", self.entrypoint)
-        self.assertIn("--max-redirect=0", self.entrypoint)
-        self.assertIn("tr -d '\\r'", self.entrypoint)
-
-    def test_ntp_pass_precedes_router_http(self):
-        """Anycast NTP runs before an HTTP Date from the router can be accepted."""
-        ntp_pass = self.entrypoint.find("for ip in $custom_ips $router_ip $anycast_ips")
-        http_pass = self.entrypoint.find("for ip in $custom_ips $anycast_ips $router_ip")
-        self.assertGreater(ntp_pass, 0, "NTP pass must list router before anycast")
-        self.assertGreater(http_pass, ntp_pass, "HTTP pass must come after NTP and list anycast before the router")
+        self.assertIn("timeout 5 busybox ntpd", self.clock_sync)
+        self.assertIn("--max-redirect=0", self.clock_sync)
+        self.assertIn("tr -d '\\r'", self.clock_sync)
 
 
 class TestWorkflowSafetyAndCI(unittest.TestCase):
@@ -308,6 +329,21 @@ class TestWorkflowSafetyAndCI(unittest.TestCase):
         self.assertIn("test_container_config.py", ci)
         self.assertIn("test_security_eval.py", ci)
         self.assertIn("test_security_eval.sh", ci)
+        self.assertIn("test_clock_sync.py", ci)
+        self.assertIn("test_autoupdate_scripts.py", ci)
+
+    def test_only_master_and_tags_publish(self):
+        """A manual run on a feature branch must not move :latest."""
+        with open(WORKFLOW_PUBLISH_PATH, "r", encoding="utf-8") as f:
+            job = f.read().split("  publish-manifest:", 1)[1]
+        self.assertIn("if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')", job)
+
+    def test_unpublished_version_is_rebuilt(self):
+        """VERSION is committed before the build, so a failed build needs a retry path."""
+        with open(WORKFLOW_CHECKER_PATH, "r", encoding="utf-8") as f:
+            checker = f.read()
+        self.assertIn("ghcr_manifest_status", checker)
+        self.assertIn("needs.check-versions.outputs.rebuild == 'true'", checker)
 
     def test_yaml_files_parse_cleanly(self):
         try:
@@ -342,6 +378,13 @@ class TestPublishedQuickStart(unittest.TestCase):
         self.assertIn("FTLCONF_dns_upstreams: '127.0.0.1#5335'", self.content)
         self.assertNotIn("PIHOLE_DNS_:", self.content)
         self.assertIn("SYS_TIME", self.content)
+
+    def test_hardened_capability_block_is_complete(self):
+        """Without these, the container exits at startup or Unbound cannot be restarted."""
+        block = re.search(r"cap_drop:\s*\n\s*- ALL.*?```", self.content, re.DOTALL)
+        self.assertIsNotNone(block)
+        for cap in ("NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "SETFCAP", "KILL", "SYS_TIME"):
+            self.assertRegex(block.group(0), rf"- {cap}\b")
 
 
 if __name__ == "__main__":

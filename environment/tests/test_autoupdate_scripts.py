@@ -16,6 +16,10 @@ def load_sendmail_module():
     return mod
 
 
+HAS_LOCAL_DEPLOY = os.path.exists(AUTOUPDATE_SH) and os.path.exists(SENDMAIL_PY)
+
+
+@unittest.skipUnless(HAS_LOCAL_DEPLOY, "local-deploy/ is not in the public repository")
 class TestSendmail(unittest.TestCase):
     def test_build_message_multipart_html_and_sender_name(self):
         sm = load_sendmail_module()
@@ -42,6 +46,7 @@ class TestSendmail(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(HAS_LOCAL_DEPLOY, "local-deploy/ is not in the public repository")
 class TestAutoupdateScript(unittest.TestCase):
     def test_bash_syntax_and_help(self):
         res = subprocess.run(["bash", "-n", AUTOUPDATE_SH], capture_output=True, text=True)
