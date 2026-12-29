@@ -1,6 +1,6 @@
 # Test Results
 
-## Latest Run: 2026-12-29 (uncommitted fixes on top of `fa0bc49`)
+## Latest Run: 2026-12-29 (`fix/reliability`, on top of `fa0bc49`)
 
 Linux amd64 host; clock tests in disposable VMs. Defect numbers refer to [`Review.md`](Review.md).
 
