@@ -1,6 +1,6 @@
 # Test Results
 
-## Latest Run: 2026-12-29 (`fix/reliability`, on top of `fa0bc49`)
+## Latest Run: 2026-12-29 (published from `03b254f`)
 
 Linux amd64 host; clock tests in disposable VMs. Defect numbers refer to [`Review.md`](Review.md).
 
@@ -34,7 +34,12 @@ Time from container start to working DNS or a corrected clock, with `SYS_TIME`:
 
 arm64 used the published image with the changed scripts and config copied in; it also passed the DNSSEC, kill and stop checks.
 
-Not tested: the changed workflows on GitHub, a new arm64 build, and a real Raspberry Pi.
+On GitHub, `docker-publish.yml` built and tested both architectures natively:
+- Run 52447240817 from the branch passed and skipped `publish-manifest`.
+- Run 52448058881 from `master` passed and published `:latest`. Both container scripts in the image match `master`, and the labels show `2026.12.0-1.26.3` and `03b254f`.
+- After the update, a production amd64 host was `healthy` with the strict healthcheck, DNS was back after 6s, and `dnssec-failed.org` returned `SERVFAIL`.
+
+Not tested: the changed update checker and NTP verifier on GitHub, and a real Raspberry Pi.
 
 ---
 
