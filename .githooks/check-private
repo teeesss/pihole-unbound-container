@@ -1,0 +1,108 @@
+#!/bin/sh
+# Blocks private data and local-only files from this public repository.
+#
+#   check-private staged        what is about to be committed (pre-commit)
+#   check-private commits REV.. every commit selected by git log REV.. (pre-push)
+#   check-private tree          every tracked file (CI)
+#
+# Extra private words (own email, host names) go in .git/info/private-patterns,
+# one extended regex per line. That file is never committed.
+set -u
+export LC_ALL=C
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0
+
+EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+EMAIL_OK='^([^@]+@users\.noreply\.github\.com|(noreply|action)@github\.com|noreply@anthropic\.com|git@github\.com|[^@]+@([a-z0-9-]+\.)*example\.(com|org|net))$'
+IP='(^|[^0-9.])(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}(/[0-9]+)?'
+IP_OK='(/[0-9]+|[^0-9]?(192\.168\.1\.1|10\.0\.0\.[15]|172\.16\.0\.1|172\.17\.0\.1))$'
+TOKEN='gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|BEGIN [A-Z ]*PRIVATE KEY'
+SECRET='([Pp]assword|PASSWORD|[Pp]asswd|[Ss]ecret|SECRET|_TOKEN|_token|[Aa]pi_?[Kk]ey|API_KEY)["'\'']?[[:space:]]*[:=][[:space:]]*["'\'']?[^[:space:]"'\''$<{(]{6,}'
+SECRET_OK='changeme|your[-_]'
+HOME_DIR='/home/[a-z][a-z0-9_-]*|/Users/[A-Za-z][A-Za-z0-9_-]*|[A-Za-z]:\\Users\\[A-Za-z]+'
+
+# "+" lines of a diff become "FILE<TAB>TEXT"; "@@commit" and "@@msg" lines are ours
+added_lines() {
+    awk '
+        /^@@commit /    { commit = $2 " "; file = "commit message"; body = 0; next }
+        /^@@msg /       { print commit file "\t" substr($0, 7); next }
+        /^diff --/      { body = 0; next }
+        /^\+\+\+ / && !body { file = $0; sub(/^\+\+\+ "?(b\/)?/, "", file); next }
+        /^@@/           { body = 1; next }
+        body && sub(/^[ +-]*\+/, "") { print commit file "\t" $0 }'
+}
+
+# $1 = rule name, $2 = regex, $3 = allowed matches
+rule() {
+    grep -E -- "$2" "$tmp/lines" | while IFS="$(printf '\t')" read -r where text; do
+        printf '%s\n' "$text" | grep -oE -- "$2" | while IFS= read -r match; do
+            [ -n "$3" ] && printf '%s\n' "$match" | grep -qE -- "$3" && continue
+            # Public CI logs must not repeat the value
+            [ -n "${CI:-}" ] && match='(hidden)'
+            printf '  %s: %s: %s\n' "$1" "$where" "$match"
+        done
+    done >> "$tmp/found"
+}
+
+check_names() { # paths on stdin; a path that .gitignore covers was force-added
+    git -c core.quotePath=false check-ignore --no-index --stdin 2>/dev/null |
+        sed 's/^/  local-only file: /' >> "$tmp/found"
+}
+
+check_identity() { # emails on stdin
+    sort -u | grep -vE '@users\.noreply\.github\.com$|^(noreply|action)@github\.com$' |
+        while IFS= read -r email; do
+            [ -n "${CI:-}" ] && email='(hidden)'
+            echo "  commit email is not a GitHub noreply address: $email"
+        done >> "$tmp/found"
+}
+
+: > "$tmp/found"
+mode=${1:-}
+[ $# -gt 0 ] && shift
+case "$mode" in
+    staged)
+        git diff --cached --no-color --no-ext-diff --no-renames -U0 > "$tmp/diff" || exit 1
+        git diff --cached --no-renames --name-only --diff-filter=d | check_names
+        for who in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+            git var "$who" | sed 's/.*<\(.*\)>.*/\1/'
+        done | check_identity
+        ;;
+    commits)
+        git log --no-color --no-ext-diff --no-renames --cc -U0 \
+            --format='@@commit %h%n%w(0,6,6)%B%w(0,0,0)' "$@" > "$tmp/raw" || exit 1
+        sed 's/^      /@@msg /' "$tmp/raw" > "$tmp/diff"
+        git log --no-renames --name-only --diff-filter=d --format= "$@" | sort -u | grep . | check_names
+        git log --format='%ae%n%ce' "$@" | check_identity
+        ;;
+    tree)
+        git ls-files | check_names
+        git grep -I -n '' | sed 's/^\([^:]*:[0-9]*\):/\1	/' > "$tmp/lines" || exit 1
+        ;;
+    *)
+        echo "Usage: $0 staged|commits REV..|tree" >&2
+        exit 2
+        ;;
+esac
+[ "$mode" = tree ] || added_lines < "$tmp/diff" > "$tmp/lines" || exit 1
+
+rule 'email address' "$EMAIL" "$EMAIL_OK"
+rule 'private IP address' "$IP" "$IP_OK"
+rule 'token or key' "$TOKEN" ''
+rule 'password or secret' "$SECRET" "$SECRET_OK"
+rule 'home directory' "$HOME_DIR" ''
+patterns="$(git rev-parse --git-common-dir)/info/private-patterns"
+if [ -s "$patterns" ]; then
+    while IFS= read -r pattern; do
+        case "$pattern" in '' | '#'*) continue ;; esac
+        rule 'private word' "$pattern" ''
+    done < "$patterns"
+fi
+
+if [ -s "$tmp/found" ]; then
+    failed=1
+    echo "BLOCKED: private data must not enter this public repository:" >&2
+    sort -u "$tmp/found" | head -n 40 >&2
+fi
+exit "$failed"
