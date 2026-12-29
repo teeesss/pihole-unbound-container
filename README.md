@@ -479,7 +479,7 @@ GitHub Actions (cron: 0 * * * *; real runs are hours apart)
 
 ## 🧪 Contributing & Local Tests
 
-Run all automated suites locally before opening a PR (see [`TEST_GUIDE.md`](TEST_GUIDE.md) and [`TEST_RESULTS.md`](TEST_RESULTS.md)):
+Run all automated suites locally before opening a PR. The JSON filter tests need `jq` and are skipped without it:
 
 ```bash
 python3 environment/tests/test_container_config.py
@@ -499,8 +499,6 @@ Build the image locally. Pass both versions: `UNBOUND_VERSION` has no default an
 . ./VERSION
 docker build --build-arg PIHOLE_VERSION="$PIHOLE_VERSION" --build-arg UNBOUND_VERSION="$UNBOUND_VERSION" -t pihole-unbound:local docker
 ```
-
-Known defects, open questions and verification steps are in [`Review.md`](Review.md).
 
 ---
 

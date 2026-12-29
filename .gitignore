@@ -4,6 +4,12 @@ PROJECT_STATUS.md
 CLAUDE.md
 GEMINI.md
 knowledge.md
+HANDOFF.md
+HANDOFF_ARCHIVE.md
+Review.md
+TEST_GUIDE.md
+TEST_RESULTS.md
+/environment/Coding_Standards.md
 .credentials
 
 
@@ -38,3 +44,8 @@ docker-compose.override.yml
 .creds
 *.creds
 .codegraph/
+
+# AI Tools & Test Cache (STAYS LOCAL ONLY)
+.claude/
+.mcp.json
+.pytest_cache/
