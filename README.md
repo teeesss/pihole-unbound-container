@@ -8,23 +8,23 @@
 A **single-container**, self-updating DNS solution pairing [Pi-hole v6](https://pi-hole.net/) with a source-compiled [Unbound](https://nlnetlabs.nl/projects/unbound/about/) recursive DNSSEC resolver for `linux/amd64` and `linux/arm64`.
 
 > [!NOTE]
-> This repository provides an **automated container build and verification pipeline** tracking upstream releases (`VERSION` currently tracks Pi-hole `2026.12.0` + Unbound `release-1.26.3`). For general Pi-hole or Unbound product support, see [Reference & Support](#-reference--support).
+> This repository provides an **automated container build and verification pipeline** tracking upstream releases (`VERSION` currently tracks Pi-hole `2026.12.0` + Unbound `release-1.26.3`). For general Pi-hole or Unbound product support, see [Reference & Support](#reference--support).
 
 ---
 
 ## Contents
 
 - [What Is This?](#what-is-this)
-- [Quick Start](#-quick-start)
-- [Verification](#-verification)
-- [Configuration Reference](#-configuration-reference)
-- [Cold-Boot DNSSEC & Time Recovery](#-cold-boot-dnssec--time-recovery-raspberry-pi--sbcs)
-- [Advanced Configuration](#-advanced-configuration)
-- [Updating, Pinning & Rollback](#-updating-pinning--rollback)
-- [Troubleshooting](#-troubleshooting)
-- [Automation Architecture](#-automation-architecture)
-- [Contributing & Local Tests](#-contributing--local-tests)
-- [Reference & Support](#-reference--support)
+- [Quick Start](#quick-start)
+- [Verification](#verification)
+- [Configuration Reference](#configuration-reference)
+- [Cold-Boot DNSSEC & Time Recovery](#cold-boot-dnssec--time-recovery-raspberry-pi--sbcs)
+- [Advanced Configuration](#advanced-configuration)
+- [Updating, Pinning & Rollback](#updating-pinning--rollback)
+- [Troubleshooting](#troubleshooting)
+- [Automation Architecture](#automation-architecture)
+- [Contributing & Local Tests](#contributing--local-tests)
+- [Reference & Support](#reference--support)
 
 ---
 
@@ -48,14 +48,14 @@ LAN Client ─▶ Port 53 (Pi-hole FTL) ─▶ 127.0.0.1#5335 (Unbound) ─▶ A
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/).
 - A host on your local network (Raspberry Pi, x86 VM, NAS, mini PC, etc.).
 - Ports **53/tcp**, **53/udp**, and **80/tcp** free on the host.
-  - On Ubuntu/Debian hosts running `systemd-resolved`, port 53 is often bound by the local stub listener. If container startup fails on port 53, see [Troubleshooting](#-troubleshooting).
+  - On Ubuntu/Debian hosts running `systemd-resolved`, port 53 is often bound by the local stub listener. If container startup fails on port 53, see [Troubleshooting](#troubleshooting).
 
 ### 1. Create `docker-compose.yml`
 
@@ -132,7 +132,7 @@ Set your **router's DHCP DNS server** to the LAN IP of the Docker host (or point
 
 ---
 
-## ✅ Verification
+## Verification
 
 After the container reports `healthy` (`docker ps`), confirm both daemons and DNSSEC validation work end to end:
 
@@ -165,7 +165,7 @@ docker exec pihole dig @127.0.0.1 ads.google.com +short
 
 ---
 
-## ⚙️ Configuration Reference
+## Configuration Reference
 
 ### Environment Variables
 
@@ -198,7 +198,7 @@ The bundled Unbound configuration ([`docker/unbound-pihole.conf`](docker/unbound
 
 ---
 
-## ⏱️ Cold-Boot DNSSEC & Time Recovery (Raspberry Pi & SBCs)
+## Cold-Boot DNSSEC & Time Recovery (Raspberry Pi & SBCs)
 
 ### The Problem: The "Chicken-and-Egg" Deadlock
 
@@ -289,7 +289,7 @@ sudo systemctl restart systemd-timesyncd
 
 ---
 
-## 💡 Advanced Configuration
+## Advanced Configuration
 
 ### Custom Unbound Settings
 
@@ -338,7 +338,7 @@ cap_add:
 
 ---
 
-## ⏪ Updating, Pinning & Rollback
+## Updating, Pinning & Rollback
 
 ### Available Image Tags
 
@@ -377,7 +377,7 @@ docker compose up -d --force-recreate
 
 ---
 
-## ❓ Troubleshooting
+## Troubleshooting
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
@@ -394,7 +394,7 @@ docker compose up -d --force-recreate
 
 ---
 
-## 🤖 Automation Architecture
+## Automation Architecture
 
 This repository runs an autonomous GitHub Actions pipeline with decoupled release cooling, native multi-arch builds, and automated unit + live container integration checks.
 
@@ -402,9 +402,9 @@ This repository runs an autonomous GitHub Actions pipeline with decoupled releas
 
 | Tier | Cooling Window | Trigger Criteria | Target Scenario |
 |---|---|---|---|
-| 🚨 **Security Fast-Track** | **12 Hours** | Release notes or tag commit message match CVE IDs (`CVE-\d{4}-\d+`) or security indicators (`critical/high severity`, `rce`, `remote code execution`, `denial of service`, `dos`, `dnssec bypass`, `cache poisoning`, `poisoning`, `spoofing`, `buffer overflow`, `memory corruption`, `privilege escalation`, `arbitrary code`, `vulnerability`, `security patch/fix/update/advisory`, `zero-day`/`0-day`) — normalized across line wraps and hyphens | Active vulnerability patches (e.g., Unbound `1.26.2` fixing `CVE-2026-35501`) |
-| ⏱️ **Standard Baseline** | **24 Hours** | Routine releases without security flags | Gives upstream 24h to catch regressions before auto-build |
-| ⚡ **Emergency Bypass** | **0 Hours** (or custom) | `workflow_dispatch` with `force_immediate: true` or `override_buffer_hours` | Immediate zero-day response |
+| **Security Fast-Track** | **12 Hours** | Release notes or tag commit message match CVE IDs (`CVE-\d{4}-\d+`) or security indicators (`critical/high severity`, `rce`, `remote code execution`, `denial of service`, `dos`, `dnssec bypass`, `cache poisoning`, `poisoning`, `spoofing`, `buffer overflow`, `memory corruption`, `privilege escalation`, `arbitrary code`, `vulnerability`, `security patch/fix/update/advisory`, `zero-day`/`0-day`) — normalized across line wraps and hyphens | Active vulnerability patches (e.g., Unbound `1.26.2` fixing `CVE-2026-35501`) |
+| **Standard Baseline** | **24 Hours** | Routine releases without security flags | Gives upstream 24h to catch regressions before auto-build |
+| **Emergency Bypass** | **0 Hours** (or custom) | `workflow_dispatch` with `force_immediate: true` or `override_buffer_hours` | Immediate zero-day response |
 
 > [!TIP]
 > **Decoupled Promotion**: Pi-hole and Unbound evaluate independently. A cooling Unbound release never delays a ready Pi-hole update (and vice versa). Cooling releases are recorded in `PENDING_RELEASES.md` with static `Ready At (UTC)` timestamps (zero hourly commit noise) and automatically removed once promoted.
@@ -451,13 +451,13 @@ GitHub Actions (cron: 0 * * * *; real runs are hours apart)
 
 | Tag | Result | Reason |
 |---|---|---|
-| `2026.11.0` | ✅ Accepted | Pi-hole date-based release (`YYYY.MM.N`) |
-| `v2.1.3` | ✅ Accepted | Standard semver |
-| `release-1.26.2` | ✅ Accepted | Unbound official tag format (`release-X.Y.Z`) |
-| `v2.1.0-rc1` | ❌ Rejected | Blocklist: `rc` keyword |
-| `v2.1.0-hotfix` | ❌ Rejected | Allowlist: non-numeric suffix |
-| `nightly-20240601` | ❌ Rejected | Blocklist: `nightly` keyword |
-| `vTestTag` | ❌ Rejected | Allowlist: non-numeric content |
+| `2026.11.0` | Accepted | Pi-hole date-based release (`YYYY.MM.N`) |
+| `v2.1.3` | Accepted | Standard semver |
+| `release-1.26.2` | Accepted | Unbound official tag format (`release-X.Y.Z`) |
+| `v2.1.0-rc1` | Rejected | Blocklist: `rc` keyword |
+| `v2.1.0-hotfix` | Rejected | Allowlist: non-numeric suffix |
+| `nightly-20240601` | Rejected | Blocklist: `nightly` keyword |
+| `vTestTag` | Rejected | Allowlist: non-numeric content |
 
 > [!NOTE]
 > **Complete Blocklist (Case-Insensitive)**:
@@ -477,7 +477,7 @@ GitHub Actions (cron: 0 * * * *; real runs are hours apart)
 
 ---
 
-## 🧪 Contributing & Local Tests
+## Contributing & Local Tests
 
 Run all automated suites locally before opening a PR. The JSON filter tests need `jq` and are skipped without it:
 
@@ -509,7 +509,7 @@ docker build --build-arg PIHOLE_VERSION="$PIHOLE_VERSION" --build-arg UNBOUND_VE
 
 ---
 
-## 📚 Reference & Support
+## Reference & Support
 
 ### Pi-hole
 | Resource | Link |

@@ -1,2 +1,17 @@
 #!/bin/sh
-exec "$(git rev-parse --show-toplevel)/.githooks/check-private" staged
+top=$(git rev-parse --show-toplevel) || exit 1
+"$top/.githooks/check-private" staged || exit 1
+
+if git diff --cached --name-only --diff-filter=ACM | grep -qx 'README.md'; then
+    if command -v python3 >/dev/null 2>&1; then
+        git show :README.md | python3 -c '
+import re, sys
+data = sys.stdin.read()
+pat = re.compile(r"[\U0001F1E6-\U0001FAFF\u2600-\u27BF\u231A-\u23FF\u2B50\u2B55\uFE0F\u200D]")
+hits = [(i, "".join(pat.findall(l))) for i, l in enumerate(data.splitlines(), 1) if pat.search(l)]
+if hits:
+    sys.stderr.write("BLOCKED: README.md must not contain emojis: " + str(hits) + "\n")
+    sys.exit(1)
+' || exit 1
+    fi
+fi

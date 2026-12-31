@@ -386,6 +386,22 @@ class TestPublishedQuickStart(unittest.TestCase):
         for cap in ("NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "SETFCAP", "KILL", "SYS_TIME"):
             self.assertRegex(block.group(0), rf"- {cap}\b")
 
+    def test_readme_has_no_emojis(self):
+        """Keep emojis out of README.md."""
+        emoji_re = re.compile(
+            r"[\U0001F1E6-\U0001FAFF\u2600-\u27BF\u231A-\u23FF\u2B50\u2B55\uFE0F\u200D]"
+        )
+        matches = []
+        for lineno, line in enumerate(self.content.splitlines(), 1):
+            found = emoji_re.findall(line)
+            if found:
+                matches.append(f"line {lineno}: {''.join(found)}")
+        self.assertEqual(matches, [], f"README.md must not contain emojis: {matches}")
+
+    def test_readme_has_no_leading_dash_emoji_anchors(self):
+        """Internal heading anchors must not have a leading '-' left over from removed emojis."""
+        self.assertNotRegex(self.content, r"\]\(#-[a-z0-9]")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
