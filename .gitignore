@@ -49,3 +49,20 @@ docker-compose.override.yml
 .claude/
 .mcp.json
 .pytest_cache/
+
+# Agent config backups & baseline secret ignores
+.agent-config-backups/
+.credentials*
+!.env.example
+*.p12
+*.ppk
+*.kdbx
+secrets.h
+id_rsa*
+id_ed25519*
+mcp_config.json
+.git-credentials
+AGENTS.md
+
+# Extended agent reference (kept local, public-guard repo)
+PROJECT_REFERENCE.md
